@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">PlusZone Game Counter</string>
+    <string name="notification_channel_alarm_name">Time\'s Up Alarms</string>
+    <string name="notification_channel_alarm_desc">Urgent prepaid session expiry alarms</string>
+    <string name="notification_channel_session_name">Active Gaming Sessions</string>
+    <string name="notification_channel_session_desc">Ongoing station timers and floating overlay service</string>
+    <string name="stop_alarm">Stop Alarm</string>
+</resources>

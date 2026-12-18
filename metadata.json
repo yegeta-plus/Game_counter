@@ -1,0 +1,6 @@
+{
+  "name": "PlusZone Game Counter",
+  "description": "Native Android gaming lounge POS, match counter, prepaid timer, floating overlay, and ERP sync project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

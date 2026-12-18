@@ -1,0 +1,5 @@
+-keepattributes *Annotation*
+-keep class kotlinx.serialization.** { *; }
+-keepclassmembers class com.pluszone.gamecounter.backup.** { *; }
+-keepclassmembers class com.pluszone.gamecounter.integrations.erp.** { *; }
+-dontwarn kotlinx.serialization.**

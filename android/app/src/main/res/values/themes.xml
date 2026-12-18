@@ -1,0 +1,12 @@
+<resources>
+    <style name="Theme.PlusZoneGameCounter" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#22302A</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+    </style>
+
+    <style name="Theme.PlusZoneGameCounter.Alarm" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">#D9433B</item>
+        <item name="android:navigationBarColor">#D9433B</item>
+        <item name="android:windowShowWallpaper">false</item>
+    </style>
+</resources>
