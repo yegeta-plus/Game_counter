@@ -44,7 +44,11 @@ import com.pluszone.gamecounter.integrations.erp.ErpSyncManager
 import com.pluszone.gamecounter.services.overlay.FloatingBubbleService
 import com.pluszone.gamecounter.ui.theme.PlusZoneColors
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import java.util.UUID
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun SettingsScreen(
@@ -433,17 +437,22 @@ fun SettingsScreen(
 
             // 6. Optional Plus Game Zone ERP (Disconnected by default)
             item {
-                SectionCard("Plus Game Zone ERP (Optional)") {
+                SectionCard("Plus Game Zone Daily Summary (Optional)") {
                     Text(
-                        text = if (settings.erpEnabled) "Status: Connected (${erpQueue.count { it.status == ErpSyncStatus.PENDING }} pending)" else "Status: Disconnected (Offline-first active)",
+                        text = if (settings.erpEnabled) "Status: Connected (${erpQueue.count { it.entityType == "DAILY_SUMMARY" && it.status in listOf(ErpSyncStatus.PENDING, ErpSyncStatus.FAILED) }} pending)" else "Status: Disconnected (Offline-first active)",
                         fontWeight = FontWeight.Bold,
                         color = if (settings.erpEnabled) PlusZoneColors.Emerald else PlusZoneColors.MutedInk,
                         fontSize = 13.sp
                     )
+                    Text(
+                        text = "Daily totals sync automatically at 10:30 PM Ethiopia time. Offline summaries are queued and retried.",
+                        fontSize = 12.sp,
+                        color = PlusZoneColors.MutedInk
+                    )
                     OutlinedTextField(
                         value = erpUrl,
                         onValueChange = { erpUrl = it },
-                        label = { Text("ERP Base URL (e.g. https://erp.pluszone.et)") },
+                        label = { Text("Firebase Function base URL (Cloud Functions URL)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth()
@@ -451,7 +460,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = erpToken,
                         onValueChange = { erpToken = it },
-                        label = { Text("Runtime API Token (stored locally)") },
+                        label = { Text("Daily summary API token") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -470,7 +479,7 @@ fun SettingsScreen(
                                 scope.launch {
                                     preferencesStore.saveErpApiKey(erpToken)
                                     repository.updateSettings(settings.copy(erpEnabled = true, erpBaseUrl = erpUrl.trim()))
-                                    snackbarHostState.showSnackbar("ERP connected. Conflict policy: Local DB Authoritative.")
+                                    snackbarHostState.showSnackbar("Daily summary connection saved.")
                                 }
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 44.dp),
@@ -491,13 +500,24 @@ fun SettingsScreen(
                         Button(
                             onClick = {
                                 scope.launch {
-                                    val res = erpSyncManager.sendNow()
-                                    snackbarHostState.showSnackbar(res.message)
+                                    try {
+                                        val dateKey = LocalDate.now(ZoneId.of("Africa/Addis_Ababa"))
+                                            .format(DateTimeFormatter.BASIC_ISO_DATE)
+                                        repository.enqueueDailySummary(dateKey)
+                                        val res = erpSyncManager.sendDailySummaries()
+                                        snackbarHostState.showSnackbar(res.message)
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (error: Exception) {
+                                        snackbarHostState.showSnackbar(
+                                            "Failed to prepare daily summary: ${error.message ?: "Unknown error"}"
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Blue)
-                        ) { Text("Send Now") }
+                        ) { Text("Send Daily Summary Now") }
                         OutlinedButton(
                             onClick = {
                                 scope.launch {

@@ -7,6 +7,7 @@ import com.pluszone.gamecounter.data.database.AppDatabase
 import com.pluszone.gamecounter.data.repository.GameCounterRepository
 import com.pluszone.gamecounter.data.repository.PreferencesStore
 import com.pluszone.gamecounter.integrations.erp.ErpSyncManager
+import com.pluszone.gamecounter.integrations.erp.DailySummaryScheduler
 import com.pluszone.gamecounter.services.alarm.SessionAlarmScheduler
 import com.pluszone.gamecounter.services.notification.NotificationChannels
 import kotlinx.coroutines.CoroutineScope
@@ -38,5 +39,6 @@ class PlusZoneApplication : Application() {
         appScope.launch {
             container.repository.ensureInitialized()
         }
+        DailySummaryScheduler.scheduleToday(this)
     }
 }

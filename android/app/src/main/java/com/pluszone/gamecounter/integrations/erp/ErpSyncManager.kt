@@ -26,11 +26,11 @@ class ErpSyncManager(
 
     suspend fun testConnection(baseUrl: String, apiKey: String): Result<String> = withContext(Dispatchers.IO) {
         val cleanUrl = baseUrl.trim().trimEnd('/')
-        if (cleanUrl.isEmpty() || (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://"))) {
-            return@withContext Result.failure(IllegalArgumentException("Enter a valid http(s) Plus Game Zone ERP URL"))
+        if (cleanUrl.isEmpty() || !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return@withContext Result.failure(IllegalArgumentException("Enter a valid HTTPS Firebase Functions URL"))
         }
         runCatching {
-            val conn = (URL("$cleanUrl/api/health").openConnection() as HttpURLConnection).apply {
+            val conn = (URL("$cleanUrl/submitGameCounterDailySummary").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 6000
                 readTimeout = 6000
@@ -53,27 +53,62 @@ class ErpSyncManager(
         if (settings == null || !settings.erpEnabled || settings.erpBaseUrl.isBlank()) {
             return@withContext ErpSyncSummary(0, 0, 0, "Plus Game Zone ERP is disconnected.")
         }
-        val apiKey = preferencesStore.erpApiKey.first()
         val pending = queueDao.getPendingOrFailed()
-        if (pending.isEmpty()) {
-            return@withContext ErpSyncSummary(0, 0, 0, "All queued transactions are already synchronized.")
-        }
+        syncPending(
+            settings.erpBaseUrl,
+            preferencesStore.erpApiKey.first(),
+            pending,
+            "/api/game-counter/transactions",
+            conflictPolicy = settings.erpConflictPolicy.name
+        )
+    }
 
-        val cleanBase = settings.erpBaseUrl.trim().trimEnd('/')
+    suspend fun sendDailySummaries(): ErpSyncSummary = withContext(Dispatchers.IO) {
+        val settings = settingsDao.getOnce()
+        if (settings == null || !settings.erpEnabled || settings.erpBaseUrl.isBlank()) {
+            return@withContext ErpSyncSummary(0, 0, 0, "Plus Game Zone ERP is disconnected.")
+        }
+        val pending = queueDao.getPendingOrFailedByType("DAILY_SUMMARY")
+        syncPending(
+            settings.erpBaseUrl,
+            preferencesStore.erpApiKey.first(),
+            pending,
+            "/submitGameCounterDailySummary",
+            requireHttps = true
+        )
+    }
+
+    private suspend fun syncPending(
+        baseUrl: String,
+        apiKey: String,
+        pending: List<com.pluszone.gamecounter.data.database.ErpSyncQueueEntity>,
+        endpointPath: String,
+        requireHttps: Boolean = false,
+        conflictPolicy: String? = null
+    ): ErpSyncSummary {
+        if (pending.isEmpty()) {
+            return ErpSyncSummary(0, 0, 0, "All queued summaries are already synchronized.")
+        }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (requireHttps && !cleanBase.startsWith("https://", ignoreCase = true)) {
+            return ErpSyncSummary(pending.size, 0, pending.size, "Daily summary endpoint must use HTTPS.")
+        }
         var successCount = 0
         var failCount = 0
 
         for (item in pending) {
             val nowMs = System.currentTimeMillis()
             val result = runCatching {
-                val conn = (URL("$cleanBase/api/game-counter/transactions").openConnection() as HttpURLConnection).apply {
+                val conn = (URL("$cleanBase$endpointPath").openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
                     connectTimeout = 8000
                     readTimeout = 8000
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("X-Idempotency-Key", item.transactionId)
-                    setRequestProperty("X-Conflict-Policy", settings.erpConflictPolicy.name)
+                    if (conflictPolicy != null) {
+                        setRequestProperty("X-Conflict-Policy", conflictPolicy)
+                    }
                     if (apiKey.isNotBlank()) {
                         setRequestProperty("Authorization", "Bearer $apiKey")
                     }
@@ -111,11 +146,11 @@ class ErpSyncManager(
             }
         }
 
-        ErpSyncSummary(
+        return ErpSyncSummary(
             attempted = pending.size,
             succeeded = successCount,
             failed = failCount,
-            message = "Synced $successCount/${pending.size} queued transaction(s)."
+            message = "Synced $successCount/${pending.size} queued daily summary/summaries."
         )
     }
 }

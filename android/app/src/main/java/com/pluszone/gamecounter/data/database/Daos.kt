@@ -250,6 +250,9 @@ interface ErpSyncQueueDao {
     @Query("SELECT * FROM erp_sync_queue WHERE status IN ('PENDING', 'FAILED') ORDER BY createdAtMs ASC")
     suspend fun getPendingOrFailed(): List<ErpSyncQueueEntity>
 
+    @Query("SELECT * FROM erp_sync_queue WHERE entityType = :entityType AND status IN ('PENDING', 'FAILED') ORDER BY createdAtMs ASC")
+    suspend fun getPendingOrFailedByType(entityType: String): List<ErpSyncQueueEntity>
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(item: ErpSyncQueueEntity): Long
 
