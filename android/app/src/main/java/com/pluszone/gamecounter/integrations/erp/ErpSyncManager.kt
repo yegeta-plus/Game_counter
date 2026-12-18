@@ -146,7 +146,7 @@ class ErpSyncManager(
             }
         }
 
-        ErpSyncSummary(
+        return ErpSyncSummary(
             attempted = pending.size,
             succeeded = successCount,
             failed = failCount,
