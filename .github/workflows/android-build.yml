@@ -43,15 +43,23 @@ jobs:
         run: gradle assembleDebug --stacktrace
 
       - name: Decode Release Keystore (if configured)
-        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+        id: signing
         working-directory: android
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$SIGNING_KEYSTORE_BASE64" | base64 --decode > release-keystore.jks
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build Signed Release APK (if signing secrets exist)
-        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         working-directory: android
         env:
           SIGNING_KEYSTORE_PATH: release-keystore.jks
@@ -75,7 +83,7 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
 
       - name: Upload Release APK (if built)
-        if: ${{ secrets.SIGNING_KEYSTORE_BASE64 != '' }}
+        if: steps.signing.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pluszone-game-counter-release-apk
