@@ -16,6 +16,7 @@ import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 interface AlarmSyncHook {
@@ -74,6 +75,57 @@ class GameCounterRepository(
 
     suspend fun updateSettings(updated: SettingsEntity) {
         settingsDao.upsert(updated.copy(id = 1, updatedAtMs = System.currentTimeMillis()))
+    }
+
+    suspend fun enqueueDailySummary(dateKey: String, generatedAtMs: Long = System.currentTimeMillis()) {
+        val date = runCatching {
+            LocalDate.parse(dateKey, DateTimeFormatter.BASIC_ISO_DATE)
+        }.getOrElse { throw IllegalArgumentException("Invalid daily summary date.", it) }
+        val zone = ZoneId.of("Africa/Addis_Ababa")
+        val dayStartMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val dayEndMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val allSessions = sessionDao.observeAllSessionsWithExtras().first()
+        val completedSessions = allSessions.filter { row ->
+            row.session.finishedAtMs?.let { it >= dayStartMs && it < dayEndMs } == true
+        }
+        val payments = allSessions.flatMap { it.payments }
+            .filter { it.paidAtMs >= dayStartMs && it.paidAtMs < dayEndMs }
+        val prepaidSessions = allSessions.map { it.session }
+            .filter { it.startedAtMs >= dayStartMs && it.startedAtMs < dayEndMs && it.prepaidDepositEtb > 0.0 }
+        val prepaidTotal = prepaidSessions.sumOf { it.prepaidDepositEtb }
+        val paymentsByWallet = payments.groupBy { it.walletNameSnapshot }
+            .mapValues { (_, walletPayments) -> walletPayments.sumOf { it.amountEtb } }
+            .toMutableMap()
+        if (prepaidTotal > 0.0) {
+            paymentsByWallet["Prepaid deposits"] = prepaidTotal
+        }
+
+        val payload = DailySummaryPayload(
+            dateKey = dateKey,
+            timezone = zone.id,
+            generatedAtMs = generatedAtMs,
+            completedSessions = completedSessions.size,
+            grossSalesEtb = completedSessions.sumOf { it.session.finalTotalEtb },
+            prepaidDepositsEtb = prepaidTotal,
+            paymentsReceivedEtb = payments.sumOf { it.amountEtb } + prepaidTotal,
+            outstandingBalanceEtb = completedSessions.sumOf { it.session.outstandingBalanceEtb },
+            refundsEtb = completedSessions.sumOf { it.session.refundEtb },
+            matchCount = completedSessions.sumOf { it.session.matchCount },
+            activeSeconds = completedSessions.sumOf { it.session.accumulatedActiveSeconds },
+            paymentsByWallet = paymentsByWallet
+        )
+        val nowMs = System.currentTimeMillis()
+        erpQueueDao.upsert(
+            ErpSyncQueueEntity(
+                transactionId = "DAILY-$dateKey",
+                entityType = "DAILY_SUMMARY",
+                entityId = dateKey,
+                payloadJson = json.encodeToString(payload),
+                status = ErpSyncStatus.PENDING,
+                createdAtMs = nowMs,
+                updatedAtMs = nowMs
+            )
+        )
     }
 
     suspend fun saveStation(station: StationEntity) {
@@ -681,7 +733,6 @@ class GameCounterRepository(
                 updatedAtMs = nowMs
             )
             sessionDao.upsert(finalSession)
-            enqueueErpSyncIfEnabled(finalSession, nowMs)
             Result.success(finalSession)
         }
 
@@ -755,7 +806,6 @@ class GameCounterRepository(
                     summary = "Recorded ${BillingEngine.formatEtb(payAmount)} settlement via ${wallet.name}"
                 )
             )
-            enqueueErpSyncIfEnabled(updated, nowMs)
             Result.success(updated)
         }
     }
@@ -824,7 +874,6 @@ class GameCounterRepository(
                     summary = if (reasonSummary.isNotBlank()) "$reasonSummary (${diffs.joinToString("; ")})" else diffs.joinToString("; ")
                 )
             )
-            enqueueErpSyncIfEnabled(finalEntity, nowMs)
             Result.success(finalEntity)
         }
     }
@@ -859,24 +908,6 @@ class GameCounterRepository(
         )
     }
 
-    private suspend fun enqueueErpSyncIfEnabled(session: SessionEntity, nowMs: Long) {
-        val cfg = settingsDao.getOnce() ?: return
-        if (!cfg.erpEnabled || cfg.erpBaseUrl.isBlank()) return
-        val txId = "TX-${session.sessionCode}-${session.updatedAtMs}"
-        val payload = json.encodeToString(session)
-        erpQueueDao.insertIgnore(
-            ErpSyncQueueEntity(
-                transactionId = txId,
-                entityType = "SESSION_FINANCIAL",
-                entityId = session.id,
-                payloadJson = payload,
-                status = ErpSyncStatus.PENDING,
-                createdAtMs = nowMs,
-                updatedAtMs = nowMs
-            )
-        )
-    }
-
     private fun SessionEntity.toSnapshot() = SessionRuntimeSnapshot(
         status = status,
         activeBillingMode = activeBillingMode,
@@ -906,3 +937,21 @@ class GameCounterRepository(
         updatedAtMs = nowMs
     )
 }
+
+@kotlinx.serialization.Serializable
+data class DailySummaryPayload(
+    val schemaVersion: Int = 1,
+    val source: String = "game_counter",
+    val dateKey: String,
+    val timezone: String,
+    val generatedAtMs: Long,
+    val completedSessions: Int,
+    val grossSalesEtb: Double,
+    val prepaidDepositsEtb: Double,
+    val paymentsReceivedEtb: Double,
+    val outstandingBalanceEtb: Double,
+    val refundsEtb: Double,
+    val matchCount: Int,
+    val activeSeconds: Long,
+    val paymentsByWallet: Map<String, Double>
+)
