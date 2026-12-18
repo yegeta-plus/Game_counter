@@ -10,19 +10,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object PlusZoneColors {
-    val MintWhite = Color(0xFFF6FBF7)
+    val MintWhite = Color(0xFFEEF8F0)
     val CardWhite = Color(0xFFFFFFFF)
     val Emerald = Color(0xFF2E9E5B)
-    val EmeraldSoft = Color(0xFFE6F6EC)
+    val EmeraldSoft = Color(0xFFDFF3E5)
     val DeepInk = Color(0xFF22302A)
     val MutedInk = Color(0xFF5D6F66)
     val Blue = Color(0xFF2F7FD8)
     val BlueSoft = Color(0xFFE8F1FC)
     val Crimson = Color(0xFFD9433B)
-    val CrimsonSoft = Color(0xFFFDECEB)
-    val BorderMint = Color(0xFFDCE8DF)
-    val Amber = Color(0xFFD9822B)
-    val AmberSoft = Color(0xFFFEF4E8)
+    val CrimsonSoft = Color(0xFFFBDAD7)
+    val BorderMint = Color(0xFFC6E6D1)
+    val Amber = Color(0xFFEE8A2A)
+    val AmberSoft = Color(0xFFFFF0DE)
 }
 
 val TabularClockStyle = TextStyle(

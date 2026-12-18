@@ -18,6 +18,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -82,6 +84,53 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .background(PlusZoneColors.CardWhite)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    modifier = Modifier.size(24.dp),
+                    shape = RoundedCornerShape(6.dp),
+                    color = PlusZoneColors.Emerald
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Text(
+                    settings.businessName,
+                    modifier = Modifier.weight(1f),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PlusZoneColors.DeepInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "${activeSessions.size} active",
+                    fontSize = 11.sp,
+                    color = PlusZoneColors.MutedInk
+                )
+                IconButton(onClick = onOpenCustomers, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Default.People,
+                        contentDescription = "Customers",
+                        tint = PlusZoneColors.Emerald,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
             // Sticky Alarm Banner whenever any session expires
             AnimatedVisibility(visible = alarmSessions.isNotEmpty()) {
                 StickyAlarmBanner(
@@ -95,72 +144,47 @@ fun HomeScreen(
                 )
             }
 
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = settings.businessName,
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = PlusZoneColors.DeepInk
-                            )
-                            Text(
-                                text = "${activeSessions.size} active • ${stations.size} stations ready",
-                                fontSize = 13.sp,
-                                color = PlusZoneColors.MutedInk
+            QuickAddCard(
+                stations = stations,
+                activities = activities,
+                activeSessions = activeSessions.map { it.session },
+                currency = settings.currency,
+                nowMs = nowMs,
+                onQuickStart = { stationId, activityId, initialMatches, prepaid, backdatedMs ->
+                    scope.launch {
+                        val existing = activeSessions.find { it.session.stationId == stationId }
+                        val res = if (existing != null && initialMatches > 0) {
+                            repository.adjustMatches(existing.session.id, initialMatches, backdatedReferenceMs = backdatedMs)
+                        } else {
+                            repository.startSession(
+                                stationId = stationId,
+                                activityId = activityId,
+                                initialMatches = initialMatches,
+                                prepaidDepositEtb = prepaid,
+                                backdatedReferenceMs = backdatedMs
                             )
                         }
-                        OutlinedButton(
-                            onClick = onOpenCustomers,
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.People, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Customers")
+                        res.onFailure { err ->
+                            snackbarHostState.showSnackbar(err.message ?: "Action failed")
                         }
                     }
+                },
+                onAdjustMatches = { sessionId, delta ->
+                    scope.launch { repository.adjustMatches(sessionId, delta) }
+                },
+                onAdjustMinutes = { sessionId, delta ->
+                    scope.launch { repository.adjustMinutes(sessionId, delta) }
+                },
+                onChangeActivity = { sessionId, activityId ->
+                    scope.launch { repository.changeSessionActivity(sessionId, activityId) }
                 }
+            )
 
-                // Quick Add above station cards
-                item {
-                    QuickAddCard(
-                        stations = stations,
-                        activities = activities,
-                        activeSessions = activeSessions.map { it.session },
-                        currency = settings.currency,
-                        onQuickStart = { stationId, activityId, initialMatches, prepaid, backdatedMs ->
-                            scope.launch {
-                                val existing = activeSessions.find { it.session.stationId == stationId }
-                                val res = if (existing != null && initialMatches > 0) {
-                                    repository.adjustMatches(existing.session.id, initialMatches, backdatedReferenceMs = backdatedMs)
-                                } else {
-                                    repository.startSession(
-                                        stationId = stationId,
-                                        activityId = activityId,
-                                        initialMatches = initialMatches,
-                                        prepaidDepositEtb = prepaid,
-                                        backdatedReferenceMs = backdatedMs
-                                    )
-                                }
-                                res.onFailure { err ->
-                                    snackbarHostState.showSnackbar(err.message ?: "Action failed")
-                                }
-                            }
-                        }
-                    )
-                }
-
-                // All 7 station cards immediately visible
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 items(stations, key = { it.id }) { station ->
                     val wrapper = activeSessions.find { it.session.stationId == station.id }
                     val stationActivities = activities.filter { it.stationId == station.id && it.isEnabled }
@@ -286,115 +310,200 @@ private fun QuickAddCard(
     activities: List<ActivityEntity>,
     activeSessions: List<SessionEntity>,
     currency: String,
-    onQuickStart: (stationId: String, activityId: String?, initialMatches: Int, prepaidEtb: Double, backdatedMs: Long?) -> Unit
+    nowMs: Long,
+    onQuickStart: (stationId: String, activityId: String?, initialMatches: Int, prepaidEtb: Double, backdatedMs: Long?) -> Unit,
+    onAdjustMatches: (sessionId: String, delta: Int) -> Unit,
+    onAdjustMinutes: (sessionId: String, delta: Int) -> Unit,
+    onChangeActivity: (sessionId: String, activityId: String) -> Unit
 ) {
     if (stations.isEmpty()) return
-    var selectedStationId by remember(stations) { mutableStateOf(stations.first().id) }
-    val stationActivities = activities.filter { it.stationId == selectedStationId && it.isEnabled }
-    var selectedActivityId by remember(selectedStationId, stationActivities) {
-        mutableStateOf(stationActivities.firstOrNull()?.id)
-    }
+    val selectedActivityIds = remember { mutableStateMapOf<String, String>() }
     var prepaidText by remember { mutableStateOf("") }
     var backdateMinutesAgo by remember { mutableStateOf("") }
+    var showOptions by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
 
-    val selectedActivity = stationActivities.find { it.id == selectedActivityId } ?: stationActivities.firstOrNull()
-    val hasActive = activeSessions.any { it.stationId == selectedStationId }
-
-    fun submitQuickStart(initialMatches: Int) {
+    fun submitQuickStart(stationId: String, activityId: String?, initialMatches: Int) {
         val prepaid = prepaidText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
         val minsAgo = backdateMinutesAgo.toLongOrNull()?.coerceAtLeast(0L)
         val backdated = if (minsAgo != null && minsAgo > 0L) System.currentTimeMillis() - (minsAgo * 60_000L) else null
-        onQuickStart(selectedStationId, selectedActivity?.id, initialMatches, prepaid, backdated)
+        onQuickStart(stationId, activityId, initialMatches, prepaid, backdated)
         prepaidText = ""
         backdateMinutesAgo = ""
     }
 
     Card(
-        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp),
         colors = CardDefaults.cardColors(containerColor = PlusZoneColors.CardWhite),
         border = BorderStroke(1.dp, PlusZoneColors.BorderMint)
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Quick Add",
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 15.sp,
-                color = PlusZoneColors.DeepInk
-            )
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                stations.forEach { st ->
-                    val busy = activeSessions.any { it.stationId == st.id }
-                    FilterChip(
-                        selected = st.id == selectedStationId,
-                        onClick = { selectedStationId = st.id },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                        label = { Text(if (busy) "${st.name} • Live" else st.name) }
-                    )
-                }
-            }
-
-            if (stationActivities.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    stationActivities.forEach { act ->
-                        FilterChip(
-                            selected = act.id == selectedActivity?.id,
-                            onClick = { selectedActivityId = act.id },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            label = { Text(act.name) }
-                        )
+                Text("Quick add", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = PlusZoneColors.DeepInk)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showOptions = !showOptions }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text(if (showOptions) "Options ▴" else "Options ▾", fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text(if (expanded) "Hide ▴" else "Show ▾", fontSize = 12.sp)
                     }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = prepaidText,
-                    onValueChange = { prepaidText = it },
-                    label = { Text("Prepaid ($currency)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitQuickStart(if (selectedActivity?.billingMode == BillingMode.TIME) 0 else 1) }),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = backdateMinutesAgo,
-                    onValueChange = { backdateMinutesAgo = it },
-                    label = { Text("Backdate (min ago)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { submitQuickStart(1) }),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { submitQuickStart(1) },
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Emerald),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (hasActive) "+1 Game" else "Start + 1 Game")
-                }
-                if (!hasActive) {
-                    Button(
-                        onClick = { submitQuickStart(0) },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Blue),
-                        shape = RoundedCornerShape(12.dp)
+            if (expanded) {
+                stations.chunked(3).forEach { rowStations ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Start Timed")
+                        rowStations.forEach { station ->
+                            val stationActivities = activities.filter { it.stationId == station.id && it.isEnabled }
+                            val active = activeSessions.find { it.stationId == station.id }
+                            val currentActivity = stationActivities.firstOrNull { it.id == active?.activityId }
+                                ?: stationActivities.firstOrNull { it.id == selectedActivityIds[station.id] }
+                                ?: stationActivities.firstOrNull()
+                            val isTimed = active?.activeBillingMode == ActiveBillingMode.TIME ||
+                                (active == null && currentActivity?.billingMode == BillingMode.TIME)
+                            val stateColor = when (active?.status) {
+                                SessionStatus.ALARM_DUE -> PlusZoneColors.Crimson
+                                SessionStatus.PAUSED -> PlusZoneColors.Blue
+                                SessionStatus.RUNNING -> if (active.activeBillingMode == ActiveBillingMode.TIME) PlusZoneColors.Amber else PlusZoneColors.Emerald
+                                else -> PlusZoneColors.Emerald
+                            }
+                            val liveSeconds = active?.let {
+                                SessionStateMachine.computeLiveActiveSeconds(
+                                    it.accumulatedActiveSeconds,
+                                    it.status,
+                                    it.runningSinceEpochMs,
+                                    nowMs
+                                )
+                            } ?: 0L
+
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (active?.status == SessionStatus.ALARM_DUE) PlusZoneColors.CrimsonSoft else PlusZoneColors.CardWhite,
+                                border = BorderStroke(1.dp, PlusZoneColors.BorderMint)
+                            ) {
+                                Row(modifier = Modifier.heightIn(min = 82.dp)) {
+                                    Box(Modifier.width(4.dp).height(82.dp).background(stateColor))
+                                    Column(
+                                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 5.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            station.name,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = PlusZoneColors.DeepInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = currentActivity?.name ?: "No game",
+                                            modifier = Modifier.clickable {
+                                                if (stationActivities.isNotEmpty()) {
+                                                    val next = (stationActivities.indexOf(currentActivity) + 1) % stationActivities.size
+                                                    val nextActivity = stationActivities[next]
+                                                    if (active != null) onChangeActivity(active.id, nextActivity.id)
+                                                    else selectedActivityIds[station.id] = nextActivity.id
+                                                }
+                                            },
+                                            fontSize = 9.sp,
+                                            color = PlusZoneColors.MutedInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Remove,
+                                                contentDescription = "Decrease ${station.name}",
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clickable(
+                                                        enabled = active != null && (isTimed || active.matchCount > 0)
+                                                    ) {
+                                                        if (active != null) {
+                                                            if (isTimed) onAdjustMinutes(active.id, -1)
+                                                            else onAdjustMatches(active.id, -1)
+                                                        }
+                                                    }
+                                            )
+                                            Text(
+                                                text = if (active == null) "0" else if (isTimed) {
+                                                    BillingEngine.formatDuration(liveSeconds)
+                                                } else {
+                                                    active.matchCount.toString()
+                                                },
+                                                modifier = Modifier.clickable(enabled = active == null) {
+                                                    if (currentActivity != null) {
+                                                        submitQuickStart(
+                                                            station.id,
+                                                            currentActivity.id,
+                                                            if (currentActivity.billingMode == BillingMode.TIME) 0 else 1
+                                                        )
+                                                    }
+                                                },
+                                                fontSize = if (isTimed && active != null) 10.sp else 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (active?.status == SessionStatus.ALARM_DUE) PlusZoneColors.Crimson else stateColor,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                Icons.Default.Add,
+                                                contentDescription = "Increase ${station.name}",
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clickable {
+                                                        if (active != null) {
+                                                            if (isTimed) onAdjustMinutes(active.id, 1)
+                                                            else onAdjustMatches(active.id, 1)
+                                                        } else if (currentActivity != null) {
+                                                            submitQuickStart(
+                                                                station.id,
+                                                                currentActivity.id,
+                                                                if (currentActivity.billingMode == BillingMode.TIME) 0 else 1
+                                                            )
+                                                        }
+                                                    }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        repeat(3 - rowStations.size) { Spacer(Modifier.weight(1f)) }
                     }
+                }
+            }
+
+            if (showOptions) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = prepaidText,
+                        onValueChange = { prepaidText = it },
+                        label = { Text("Prepaid ($currency)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = backdateMinutesAgo,
+                        onValueChange = { backdateMinutesAgo = it },
+                        label = { Text("Started earlier (min)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
@@ -425,6 +534,12 @@ private fun StationControlCard(
 ) {
     val session = sessionWithExtras?.session
     val isAlarm = session?.status == SessionStatus.ALARM_DUE
+    val cardAccent = when (session?.status) {
+        SessionStatus.ALARM_DUE -> PlusZoneColors.Crimson
+        SessionStatus.PAUSED -> PlusZoneColors.Blue
+        SessionStatus.RUNNING -> if (session.activeBillingMode == ActiveBillingMode.TIME) PlusZoneColors.Amber else PlusZoneColors.Emerald
+        else -> PlusZoneColors.Emerald
+    }
 
     var showPrepaidDialog by remember { mutableStateOf(false) }
     var showTimeAdjustDialog by remember { mutableStateOf(false) }
@@ -433,6 +548,17 @@ private fun StationControlCard(
     var showActivityMenu by remember { mutableStateOf(false) }
 
     Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                drawLine(
+                    color = cardAccent,
+                    start = Offset(2.5.dp.toPx(), 12.dp.toPx()),
+                    end = Offset(2.5.dp.toPx(), size.height - 12.dp.toPx()),
+                    strokeWidth = 5.dp.toPx()
+                )
+            },
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (isAlarm) PlusZoneColors.CrimsonSoft else PlusZoneColors.CardWhite
@@ -456,19 +582,19 @@ private fun StationControlCard(
                 ) {
                     Column {
                         Text(station.name, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = PlusZoneColors.DeepInk)
-                        Text("Idle • Select game to start", fontSize = 12.sp, color = PlusZoneColors.MutedInk)
+                        Text("Free • Select game to start", fontSize = 12.sp, color = PlusZoneColors.MutedInk)
                     }
                     Surface(
-                        color = PlusZoneColors.MintWhite,
+                        color = PlusZoneColors.EmeraldSoft,
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(1.dp, PlusZoneColors.BorderMint)
                     ) {
                         Text(
-                            text = "IDLE",
+                            text = "FREE",
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = PlusZoneColors.MutedInk
+                            color = PlusZoneColors.Emerald
                         )
                     }
                 }
@@ -553,19 +679,26 @@ private fun StationControlCard(
                             )
                             Surface(
                                 color = when (session.status) {
-                                    SessionStatus.RUNNING -> PlusZoneColors.EmeraldSoft
+                                    SessionStatus.RUNNING -> if (session.activeBillingMode == ActiveBillingMode.TIME) PlusZoneColors.AmberSoft else PlusZoneColors.EmeraldSoft
+                                    SessionStatus.PAUSED -> PlusZoneColors.BlueSoft
                                     SessionStatus.ALARM_DUE -> PlusZoneColors.Crimson
                                     else -> PlusZoneColors.AmberSoft
                                 },
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = session.status.label.uppercase(),
+                                    text = when (session.status) {
+                                        SessionStatus.RUNNING -> "IN USE"
+                                        SessionStatus.PAUSED -> "PAUSED"
+                                        SessionStatus.ALARM_DUE -> "TIME'S UP"
+                                        else -> session.status.label.uppercase()
+                                    },
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = when (session.status) {
-                                        SessionStatus.RUNNING -> PlusZoneColors.Emerald
+                                        SessionStatus.RUNNING -> if (session.activeBillingMode == ActiveBillingMode.TIME) PlusZoneColors.Amber else PlusZoneColors.Emerald
+                                        SessionStatus.PAUSED -> PlusZoneColors.Blue
                                         SessionStatus.ALARM_DUE -> Color.White
                                         else -> PlusZoneColors.Amber
                                     }
