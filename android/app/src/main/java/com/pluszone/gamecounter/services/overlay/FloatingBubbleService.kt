@@ -14,13 +14,16 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,6 +39,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -53,6 +57,8 @@ import com.pluszone.gamecounter.R
 import com.pluszone.gamecounter.app.MainActivity
 import com.pluszone.gamecounter.app.PlusZoneApplication
 import com.pluszone.gamecounter.core.billing.BillingEngine
+import com.pluszone.gamecounter.core.domain.ActiveBillingMode
+import com.pluszone.gamecounter.core.domain.BillingMode
 import com.pluszone.gamecounter.core.domain.SessionStatus
 import com.pluszone.gamecounter.core.session.SessionStateMachine
 import com.pluszone.gamecounter.data.database.ActivityEntity
@@ -334,8 +340,15 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
                             }
                             startActivity(launchIntent)
                         },
-                        onStartStation = { stationId, activityId ->
-                            scope.launch { repo.startSession(stationId = stationId, activityId = activityId) }
+                        onStartStation = { stationId, activityId, initialMatches, mode ->
+                            scope.launch {
+                                repo.startSession(
+                                    stationId = stationId,
+                                    activityId = activityId,
+                                    initialMatches = initialMatches,
+                                    initialBillingMode = mode
+                                )
+                            }
                         },
                         onAdjustMatches = { sessionId, delta ->
                             scope.launch { repo.adjustMatches(sessionId, delta) }
@@ -550,7 +563,7 @@ private fun OverlayQuickControlPanel(
     currency: String,
     onCollapse: () -> Unit,
     onOpenFullApp: (finishSessionId: String?) -> Unit,
-    onStartStation: (String, String?) -> Unit,
+    onStartStation: (stationId: String, activityId: String?, initialMatches: Int, mode: ActiveBillingMode?) -> Unit,
     onAdjustMatches: (String, Int) -> Unit,
     onTogglePause: (String) -> Unit,
     onAdjustMinutes: (String, Int) -> Unit,
@@ -558,6 +571,8 @@ private fun OverlayQuickControlPanel(
     onStopAlarm: (String) -> Unit
 ) {
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var quickAddExpanded by remember { mutableStateOf(true) }
+
     LaunchedEffect(Unit) {
         while (true) {
             nowMs = System.currentTimeMillis()
@@ -565,36 +580,74 @@ private fun OverlayQuickControlPanel(
         }
     }
 
+    val latestAddedSession = remember(activeSessions) {
+        activeSessions.maxByOrNull { it.lastAddedAtMs ?: it.startedAtMs }
+    }
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(12.dp)
-            .heightIn(max = 540.dp),
+            .heightIn(max = 560.dp),
         shape = RoundedCornerShape(20.dp),
         color = Color(0xFFF6FBF7),
         shadowElevation = 14.dp,
         border = BorderStroke(1.dp, Color(0xFFD5E3DA))
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "PlusZone Quick Panel",
-                    color = Color(0xFF22302A),
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 17.sp
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "PlusZone Quick Panel",
+                        color = Color(0xFF22302A),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.sp
+                    )
+                    latestAddedSession?.let { sess ->
+                        Text(
+                            text = "${sess.stationNameSnapshot} • ${formatLastAddedOverlay(sess.lastAddedAtMs ?: sess.startedAtMs, nowMs)}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF5D6F66),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { onOpenFullApp(null) }) {
                         Text("Open App", color = Color(0xFF2F7FD8), fontWeight = FontWeight.Bold)
                     }
                     IconButton(onClick = onCollapse) {
-                        Icon(Icons.Default.Close, contentDescription = "Collapse", tint = Color(0xFF22302A))
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Collapse bubble", tint = Color(0xFF22302A))
                     }
                 }
+            }
+
+            if (stations.isNotEmpty()) {
+                OverlayQuickAddCard(
+                    stations = stations,
+                    activities = activities,
+                    activeSessions = activeSessions,
+                    nowMs = nowMs,
+                    expanded = quickAddExpanded,
+                    onToggleExpanded = { quickAddExpanded = !quickAddExpanded },
+                    onQuickAction = { stationId, activityId, initialMatches, mode ->
+                        val existing = activeSessions.find { it.stationId == stationId }
+                        if (existing != null) {
+                            when {
+                                initialMatches > 0 -> onAdjustMatches(existing.id, initialMatches)
+                                else -> onTogglePause(existing.id)
+                            }
+                        } else {
+                            onStartStation(stationId, activityId, initialMatches, mode)
+                        }
+                    }
+                )
             }
 
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -607,7 +660,15 @@ private fun OverlayQuickControlPanel(
                         stationActivities = stationActivities,
                         currency = currency,
                         nowMs = nowMs,
-                        onStart = { onStartStation(station.id, stationActivities.firstOrNull()?.id) },
+                        onStart = {
+                            val firstAct = stationActivities.firstOrNull()
+                            val mode = when (firstAct?.billingMode) {
+                                BillingMode.TIME -> ActiveBillingMode.TIME
+                                else -> ActiveBillingMode.GAME
+                            }
+                            val initialMatches = if (mode == ActiveBillingMode.GAME) 1 else 0
+                            onStartStation(station.id, firstAct?.id, initialMatches, mode)
+                        },
                         onAdjustMatches = onAdjustMatches,
                         onTogglePause = onTogglePause,
                         onAdjustMinutes = onAdjustMinutes,
@@ -615,6 +676,150 @@ private fun OverlayQuickControlPanel(
                         onFinish = { sessionId -> onOpenFullApp(sessionId) },
                         onStopAlarm = onStopAlarm
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayQuickAddCard(
+    stations: List<StationEntity>,
+    activities: List<ActivityEntity>,
+    activeSessions: List<SessionEntity>,
+    nowMs: Long,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onQuickAction: (stationId: String, activityId: String?, initialMatches: Int, mode: ActiveBillingMode) -> Unit
+) {
+    var selectedStationId by remember(stations) { mutableStateOf(stations.first().id) }
+    val stationActivities = activities.filter { it.stationId == selectedStationId && it.isEnabled }
+    var selectedActivityId by remember(selectedStationId, stationActivities) {
+        mutableStateOf(stationActivities.firstOrNull()?.id)
+    }
+    val selectedActivity = stationActivities.find { it.id == selectedActivityId } ?: stationActivities.firstOrNull()
+    val existingSession = activeSessions.find { it.stationId == selectedStationId }
+    val hasActive = existingSession != null
+    val isTimeOnly = if (existingSession != null) {
+        existingSession.allowedBillingMode == BillingMode.TIME
+    } else {
+        selectedActivity?.billingMode == BillingMode.TIME
+    }
+    val supportsTimer = if (existingSession != null) {
+        existingSession.allowedBillingMode != BillingMode.GAME && existingSession.snapshotTimedPriceEtb > 0.0
+    } else {
+        selectedActivity?.billingMode != BillingMode.GAME && (selectedActivity?.timedPricePerIntervalEtb ?: 0.0) > 0.0
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White,
+        border = BorderStroke(1.dp, Color(0xFFD5E3DA))
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleExpanded() },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Quick Add",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp,
+                        color = Color(0xFF22302A)
+                    )
+                    Text(
+                        text = existingSession?.let {
+                            "${it.stationNameSnapshot} • ${formatLastAddedOverlay(it.lastAddedAtMs ?: it.startedAtMs, nowMs)}"
+                        } ?: "Tap to add game or start timer",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF5D6F66),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse Quick Add" else "Expand Quick Add",
+                    tint = Color(0xFF5D6F66)
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        stations.forEach { st ->
+                            val busy = activeSessions.any { it.stationId == st.id }
+                            FilterChip(
+                                selected = st.id == selectedStationId,
+                                onClick = { selectedStationId = st.id },
+                                modifier = Modifier.heightIn(min = 38.dp),
+                                label = { Text(if (busy) "${st.name} • Live" else st.name, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    if (stationActivities.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            stationActivities.forEach { act ->
+                                val label = when (act.billingMode) {
+                                    BillingMode.TIME -> "${act.name} • Timer"
+                                    BillingMode.BOTH -> "${act.name} • Both"
+                                    BillingMode.GAME -> act.name
+                                }
+                                FilterChip(
+                                    selected = act.id == selectedActivity?.id,
+                                    onClick = { selectedActivityId = act.id },
+                                    modifier = Modifier.heightIn(min = 38.dp),
+                                    label = { Text(label, fontSize = 12.sp) }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!isTimeOnly) {
+                            Button(
+                                onClick = { onQuickAction(selectedStationId, selectedActivity?.id, 1, ActiveBillingMode.GAME) },
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E9E5B)),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (hasActive) "+1 Game" else "Start + 1G", fontSize = 12.sp)
+                            }
+                        }
+                        if (supportsTimer) {
+                            Button(
+                                onClick = { onQuickAction(selectedStationId, selectedActivity?.id, 0, ActiveBillingMode.TIME) },
+                                modifier = Modifier.weight(1f).height(42.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2F7FD8)),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    when {
+                                        hasActive && existingSession?.status == SessionStatus.RUNNING -> "Pause Timer"
+                                        hasActive -> "Resume Timer"
+                                        else -> "Start Timer"
+                                    },
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -707,7 +912,14 @@ private fun OverlayStationRow(
                             DropdownMenu(expanded = showActivityMenu, onDismissRequest = { showActivityMenu = false }) {
                                 stationActivities.forEach { act ->
                                     DropdownMenuItem(
-                                        text = { Text(act.name) },
+                                        text = {
+                                            val hint = when (act.billingMode) {
+                                                BillingMode.TIME -> "Timer"
+                                                BillingMode.BOTH -> "Game / Timer"
+                                                BillingMode.GAME -> "Per game"
+                                            }
+                                            Text("${act.name} ($hint)")
+                                        },
                                         onClick = {
                                             showActivityMenu = false
                                             onChangeActivity(session.id, act.id)
@@ -716,6 +928,12 @@ private fun OverlayStationRow(
                                 }
                             }
                         }
+                        Text(
+                            text = formatLastAddedOverlay(session.lastAddedAtMs ?: session.startedAtMs, nowMs),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF5D6F66)
+                        )
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
@@ -724,10 +942,12 @@ private fun OverlayStationRow(
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF22302A)
                         )
-                        val lastAddedMins = ((nowMs - (session.lastAddedAtMs ?: session.startedAtMs)).coerceAtLeast(0L)) / 60_000L
-                        val lastAddedTag = if (lastAddedMins < 1L) "now" else "${lastAddedMins}m ago"
                         Text(
-                            text = "${session.matchCount}g • $lastAddedTag • ${BillingEngine.formatEtb(breakdown.finalTotalEtb, currency)}",
+                            text = if (session.allowedBillingMode == BillingMode.TIME) {
+                                BillingEngine.formatEtb(breakdown.finalTotalEtb, currency)
+                            } else {
+                                "${session.matchCount}g • ${BillingEngine.formatEtb(breakdown.finalTotalEtb, currency)}"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF2E9E5B)
@@ -747,21 +967,26 @@ private fun OverlayStationRow(
                     }
                 }
 
+                val showMatchControls = session.allowedBillingMode != BillingMode.TIME
+                val showMinuteControls = session.allowedBillingMode != BillingMode.GAME || session.prepaidLimitSeconds > 0L
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    OutlinedButton(
-                        onClick = { onAdjustMatches(session.id, -1) },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        contentPadding = PaddingValues(0.dp)
-                    ) { Text("-1G") }
-                    Button(
-                        onClick = { onAdjustMatches(session.id, 1) },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        contentPadding = PaddingValues(0.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E9E5B))
-                    ) { Text("+1G") }
+                    if (showMatchControls) {
+                        OutlinedButton(
+                            onClick = { onAdjustMatches(session.id, -1) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("-1G") }
+                        Button(
+                            onClick = { onAdjustMatches(session.id, 1) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            contentPadding = PaddingValues(0.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E9E5B))
+                        ) { Text("+1G") }
+                    }
                     OutlinedButton(
                         onClick = { onTogglePause(session.id) },
                         modifier = Modifier.weight(1.2f).height(44.dp),
@@ -769,16 +994,18 @@ private fun OverlayStationRow(
                     ) {
                         Text(if (session.status == SessionStatus.RUNNING) "Pause" else "Start")
                     }
-                    OutlinedButton(
-                        onClick = { onAdjustMinutes(session.id, -1) },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        contentPadding = PaddingValues(0.dp)
-                    ) { Text("-1m") }
-                    OutlinedButton(
-                        onClick = { onAdjustMinutes(session.id, 1) },
-                        modifier = Modifier.weight(1f).height(44.dp),
-                        contentPadding = PaddingValues(0.dp)
-                    ) { Text("+1m") }
+                    if (showMinuteControls) {
+                        OutlinedButton(
+                            onClick = { onAdjustMinutes(session.id, -1) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("-1m") }
+                        OutlinedButton(
+                            onClick = { onAdjustMinutes(session.id, 1) },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("+1m") }
+                    }
                     Button(
                         onClick = { onFinish(session.id) },
                         modifier = Modifier.weight(1.2f).height(44.dp),
@@ -789,4 +1016,9 @@ private fun OverlayStationRow(
             }
         }
     }
+}
+
+private fun formatLastAddedOverlay(lastAddedAtMs: Long, nowMs: Long): String {
+    val minsAgo = ((nowMs - lastAddedAtMs).coerceAtLeast(0L)) / 60_000L
+    return if (minsAgo < 1L) "Last added just now" else "Last added $minsAgo min ago"
 }
