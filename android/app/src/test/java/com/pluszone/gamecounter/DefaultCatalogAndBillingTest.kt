@@ -28,19 +28,31 @@ class DefaultCatalogAndBillingTest {
 
         val ps5Fc = activities.first { it.id == "ps5_1_fc27" }
         assertEquals(ActivityType.FC, ps5Fc.type)
-        assertEquals(BillingMode.BOTH, ps5Fc.billingMode)
+        assertEquals(BillingMode.GAME, ps5Fc.billingMode)
         assertEquals(20.0, ps5Fc.pricePerGameEtb, 0.001)
-        assertEquals(20.0, ps5Fc.timedPricePerIntervalEtb, 0.001)
+        assertEquals(0.0, ps5Fc.timedPricePerIntervalEtb, 0.001)
+
+        val ps4Fc = activities.first { it.id == "ps4_1_fc27" }
+        assertEquals(BillingMode.GAME, ps4Fc.billingMode)
+        assertEquals(15.0, ps4Fc.pricePerGameEtb, 0.001)
+        assertEquals(0.0, ps4Fc.timedPricePerIntervalEtb, 0.001)
 
         val ps5Gta = activities.first { it.id == "ps5_1_gta6" }
         assertEquals(BillingMode.TIME, ps5Gta.billingMode)
         assertEquals(30.0, ps5Gta.timedPricePerIntervalEtb, 0.001)
+
+        val ps4Gta = activities.first { it.id == "ps4_1_gta5" }
+        assertEquals(BillingMode.TIME, ps4Gta.billingMode)
+        assertEquals(15.0, ps4Gta.timedPricePerIntervalEtb, 0.001)
 
         val ps4Car = activities.first { it.id == "ps4_1_car" }
         assertEquals(ActivityType.CAR, ps4Car.type)
         assertEquals(BillingMode.BOTH, ps4Car.billingMode)
         assertEquals(20.0, ps4Car.pricePerGameEtb, 0.001)
         assertEquals(20.0, ps4Car.timedPricePerIntervalEtb, 0.001)
+
+        // Only PS4 1 Car Simulator supports both per-game and timer billing
+        assertEquals(listOf("ps4_1_car"), activities.filter { it.billingMode == BillingMode.BOTH }.map { it.id })
 
         val vr = activities.first { it.id == "vr_1_games" }
         assertEquals(ActivityType.VR, vr.type)
@@ -188,5 +200,63 @@ class DefaultCatalogAndBillingTest {
         assertEquals(5, report.completedMatches)
         assertEquals(2, report.totalSessions)
         assertEquals("Dawit", report.receivablesLeaderboard.first().label)
+    }
+
+    @Test
+    fun `gta6 per 10 min pricing deposit conversion and add birr extras`() {
+        val activities = DefaultCatalog.defaultActivities()
+        val ps51Gta6 = activities.first { it.id == "ps5_1_gta6" }
+        val ps52Gta6 = activities.first { it.id == "ps5_2_gta6" }
+        assertEquals(30.0, ps51Gta6.timedPricePerIntervalEtb, 0.001)
+        assertEquals(30.0, ps52Gta6.timedPricePerIntervalEtb, 0.001)
+        assertEquals(BillingMode.TIME, ps51Gta6.billingMode)
+
+        // 30 ETB @ 30 ETB/10m = 10 min (600s); 60 ETB = 20 min (1200s)
+        assertEquals(600L, BillingEngine.calculatePrepaidSeconds(30.0, 30.0, 10))
+        assertEquals(1200L, BillingEngine.calculatePrepaidSeconds(60.0, 30.0, 10))
+        assertEquals(20.0, BillingEngine.calculatePrepaidMinutesPreview(60.0, 30.0, 10), 0.001)
+
+        // 20 min GTA 6 + 50 ETB extra (add birr) - 60 ETB deposit = 50 ETB net due
+        val breakdown = BillingEngine.calculateChargeBreakdown(
+            activeBillingMode = ActiveBillingMode.TIME,
+            currentSegmentMatches = 0,
+            pricePerGameEtb = 0.0,
+            currentSegmentSeconds = 1200L,
+            intervalMinutes = 10,
+            timedPricePerIntervalEtb = 30.0,
+            roundingPolicy = RoundingPolicy.ROUND_UP,
+            lockedSegmentChargeEtb = 0.0,
+            extrasTotalEtb = 50.0,
+            prepaidDepositEtb = 60.0
+        )
+        assertEquals(60.0, breakdown.timedChargeEtb, 0.001)
+        assertEquals(50.0, breakdown.extrasChargeEtb, 0.001)
+        assertEquals(110.0, breakdown.finalTotalEtb, 0.001)
+        assertEquals(50.0, breakdown.netDueAfterPrepaidEtb, 0.001)
+        assertEquals(0.0, breakdown.refundEtb, 0.001)
+    }
+
+    @Test
+    fun `early start elapsed time and custom alert at remaining countdown`() {
+        val earlyStartSeconds = 12L * 60L // started 12 min ago
+        val customAlertLimitSeconds = 25L * 60L // alert at 25 min total
+        val remainingSeconds = BillingEngine.calculateRemainingPrepaidSeconds(customAlertLimitSeconds, earlyStartSeconds)
+        assertEquals(13L * 60L, remainingSeconds)
+
+        val snap = SessionRuntimeSnapshot(
+            status = SessionStatus.RUNNING,
+            activeBillingMode = ActiveBillingMode.TIME,
+            matchCount = 0,
+            currentSegmentMatches = 0,
+            accumulatedActiveSeconds = earlyStartSeconds,
+            currentSegmentSeconds = earlyStartSeconds,
+            runningSinceEpochMs = 1_000_000L,
+            lockedSegmentChargeEtb = 0.0,
+            prepaidDepositEtb = 0.0,
+            prepaidLimitSeconds = customAlertLimitSeconds,
+            alarmTriggeredForLimitSeconds = 0L
+        )
+        assertFalse(SessionStateMachine.shouldTriggerPrepaidAlarm(snap, 1_000_000L + 12 * 60_000L))
+        assertTrue(SessionStateMachine.shouldTriggerPrepaidAlarm(snap, 1_000_000L + 13 * 60_000L))
     }
 }

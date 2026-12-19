@@ -100,7 +100,10 @@ class GameCounterRepository(
         playerMode: PlayerMode = PlayerMode.SINGLE_PLAYER,
         startRunningImmediately: Boolean? = null,
         backdatedReferenceMs: Long? = null,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        initialBillingMode: ActiveBillingMode? = null,
+        initialElapsedSeconds: Long = 0L,
+        alertAtMinutes: Int? = null
     ): Result<SessionEntity> {
         val result = database.withTransaction {
             val existing = sessionDao.getActiveForStation(stationId)
@@ -119,11 +122,14 @@ class GameCounterRepository(
             } ?: return@withTransaction Result.failure(IllegalArgumentException("No enabled activity configured for ${station.name}."))
 
             val cfg = settingsDao.getOnce() ?: SettingsEntity()
-            val shouldRun = startRunningImmediately ?: (cfg.autoStartTimerOnFirstAdd || activity.billingMode == BillingMode.TIME)
             val initialActiveMode = when (activity.billingMode) {
                 BillingMode.TIME -> ActiveBillingMode.TIME
-                BillingMode.GAME, BillingMode.BOTH -> ActiveBillingMode.GAME
+                BillingMode.GAME -> ActiveBillingMode.GAME
+                BillingMode.BOTH -> initialBillingMode ?: ActiveBillingMode.GAME
             }
+            val shouldRun = startRunningImmediately ?: (
+                cfg.autoStartTimerOnFirstAdd || initialActiveMode == ActiveBillingMode.TIME
+            )
 
             val refTime = backdatedReferenceMs ?: nowMs
             val dateKey = SessionCodeGenerator.dateKeyFromEpoch(refTime)
@@ -131,15 +137,24 @@ class GameCounterRepository(
             val localDate = Instant.ofEpochMilli(refTime).atZone(ZoneId.systemDefault()).toLocalDate()
             val code = SessionCodeGenerator.formatCode(localDate, seq)
 
-            val prepaidSeconds = if (prepaidDepositEtb > 0.0) {
-                val rateForPrepaid = if (activity.timedPricePerIntervalEtb > 0.0) {
-                    activity.timedPricePerIntervalEtb
-                } else {
-                    activity.pricePerGameEtb
-                }
-                BillingEngine.calculatePrepaidSeconds(prepaidDepositEtb, rateForPrepaid, cfg.timedIntervalMinutes)
+            val prepaidSeconds = if (alertAtMinutes != null && alertAtMinutes > 0) {
+                alertAtMinutes * 60L
+            } else if (
+                prepaidDepositEtb > 0.0 &&
+                activity.billingMode != BillingMode.GAME &&
+                activity.timedPricePerIntervalEtb > 0.0
+            ) {
+                BillingEngine.calculatePrepaidSeconds(
+                    prepaidDepositEtb,
+                    activity.timedPricePerIntervalEtb,
+                    cfg.timedIntervalMinutes
+                )
             } else 0L
 
+            val safeElapsed = initialElapsedSeconds.coerceAtLeast(0L)
+            val lastAdded = if (initialMatches > 0 || prepaidDepositEtb > 0.0 || safeElapsed > 0L) {
+                backdatedReferenceMs ?: nowMs
+            } else nowMs
             val session = SessionEntity(
                 id = UUID.randomUUID().toString(),
                 sessionCode = code,
@@ -156,6 +171,8 @@ class GameCounterRepository(
                 status = if (shouldRun) SessionStatus.RUNNING else SessionStatus.PAUSED,
                 matchCount = initialMatches.coerceAtLeast(0),
                 currentSegmentMatches = initialMatches.coerceAtLeast(0),
+                accumulatedActiveSeconds = safeElapsed,
+                currentSegmentSeconds = safeElapsed,
                 runningSinceEpochMs = if (shouldRun) nowMs else null,
                 snapshotPricePerGameEtb = activity.pricePerGameEtb,
                 snapshotTimedPriceEtb = activity.timedPricePerIntervalEtb,
@@ -165,6 +182,7 @@ class GameCounterRepository(
                 prepaidLimitSeconds = prepaidSeconds,
                 startedAtMs = nowMs,
                 backdatedReferenceMs = backdatedReferenceMs,
+                lastAddedAtMs = lastAdded,
                 updatedAtMs = nowMs
             ).let { recalculateAndStamp(it, nowMs) }
 
@@ -199,6 +217,7 @@ class GameCounterRepository(
                 status = if (autoStart) SessionStatus.RUNNING else session.status,
                 runningSinceEpochMs = if (autoStart) nowMs else session.runningSinceEpochMs,
                 backdatedReferenceMs = backdatedReferenceMs ?: session.backdatedReferenceMs,
+                lastAddedAtMs = if (delta > 0) (backdatedReferenceMs ?: nowMs) else session.lastAddedAtMs,
                 updatedAtMs = nowMs
             ).let { recalculateAndStamp(it, nowMs) }
 
@@ -322,20 +341,44 @@ class GameCounterRepository(
                     ActiveBillingMode.TIME
                 } else ActiveBillingMode.GAME
             }
+            val nextStatus = if (
+                activity.billingMode == BillingMode.TIME &&
+                session.status != SessionStatus.ALARM_DUE
+            ) {
+                SessionStatus.RUNNING
+            } else {
+                session.status
+            }
             val liveTotalSecs = SessionStateMachine.computeLiveActiveSeconds(
                 session.accumulatedActiveSeconds, session.status, session.runningSinceEpochMs, nowMs
             )
+            val nextPrepaidLimitSecs = if (
+                nextActiveMode == ActiveBillingMode.TIME &&
+                session.prepaidLimitSeconds == 0L &&
+                session.prepaidDepositEtb > 0.0 &&
+                activity.timedPricePerIntervalEtb > 0.0
+            ) {
+                BillingEngine.calculatePrepaidSeconds(
+                    session.prepaidDepositEtb,
+                    activity.timedPricePerIntervalEtb,
+                    session.snapshotIntervalMinutes
+                )
+            } else {
+                session.prepaidLimitSeconds
+            }
             val updated = session.copy(
                 activityId = activity.id,
                 activityNameSnapshot = activity.name,
                 activityType = activity.type,
                 allowedBillingMode = activity.billingMode,
                 activeBillingMode = nextActiveMode,
+                status = nextStatus,
                 accumulatedActiveSeconds = liveTotalSecs,
                 currentSegmentSeconds = 0L,
                 currentSegmentMatches = 0,
-                runningSinceEpochMs = if (session.status == SessionStatus.RUNNING) nowMs else null,
+                runningSinceEpochMs = if (nextStatus == SessionStatus.RUNNING) nowMs else null,
                 lockedSegmentChargeEtb = lockedWithoutExtras,
+                prepaidLimitSeconds = nextPrepaidLimitSecs,
                 snapshotPricePerGameEtb = activity.pricePerGameEtb,
                 snapshotTimedPriceEtb = activity.timedPricePerIntervalEtb,
                 updatedAtMs = nowMs
@@ -384,7 +427,8 @@ class GameCounterRepository(
     suspend fun addPrepaidDeposit(
         sessionId: String,
         addedDepositEtb: Double,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        customAlertAtMinutes: Int? = null
     ): Result<SessionEntity> {
         if (addedDepositEtb <= 0.0) {
             return Result.failure(IllegalArgumentException("Deposit must be positive"))
@@ -392,16 +436,30 @@ class GameCounterRepository(
         val result = database.withTransaction {
             val session = sessionDao.getById(sessionId)
                 ?: return@withTransaction Result.failure(IllegalArgumentException("Session not found"))
-            val rate = if (session.snapshotTimedPriceEtb > 0.0) session.snapshotTimedPriceEtb else session.snapshotPricePerGameEtb
-            val addedSecs = BillingEngine.calculatePrepaidSeconds(addedDepositEtb, rate, session.snapshotIntervalMinutes)
+            val supportsTimedPrepaid = session.allowedBillingMode != BillingMode.GAME && session.snapshotTimedPriceEtb > 0.0
+            val addedSecs = if (supportsTimedPrepaid) {
+                BillingEngine.calculatePrepaidSeconds(addedDepositEtb, session.snapshotTimedPriceEtb, session.snapshotIntervalMinutes)
+            } else 0L
+            val liveElapsed = SessionStateMachine.computeLiveActiveSeconds(
+                session.accumulatedActiveSeconds, session.status, session.runningSinceEpochMs, nowMs
+            )
+            val baseLimit = maxOf(session.prepaidLimitSeconds, liveElapsed)
             val newDeposit = BillingEngine.roundCurrency(session.prepaidDepositEtb + addedDepositEtb)
-            val newLimit = session.prepaidLimitSeconds + addedSecs
-            val wasAlarmDue = session.status == SessionStatus.ALARM_DUE
+            val newLimit = when {
+                customAlertAtMinutes != null && customAlertAtMinutes > 0 -> customAlertAtMinutes * 60L
+                addedSecs > 0L -> baseLimit + addedSecs
+                else -> session.prepaidLimitSeconds
+            }
+            val resetTrigger = if (newLimit <= session.alarmTriggeredForLimitSeconds && newLimit > liveElapsed) 0L
+                else session.alarmTriggeredForLimitSeconds
+            val wasAlarmDue = session.status == SessionStatus.ALARM_DUE && newLimit > liveElapsed
             val updated = session.copy(
                 prepaidDepositEtb = newDeposit,
                 prepaidLimitSeconds = newLimit,
+                alarmTriggeredForLimitSeconds = resetTrigger,
                 status = if (wasAlarmDue) SessionStatus.RUNNING else session.status,
                 runningSinceEpochMs = if (wasAlarmDue) nowMs else session.runningSinceEpochMs,
+                lastAddedAtMs = nowMs,
                 updatedAtMs = nowMs
             ).let { recalculateAndStamp(it, nowMs) }
             sessionDao.upsert(updated)
@@ -414,6 +472,45 @@ class GameCounterRepository(
         return result
     }
 
+    suspend fun setAlertAtMinutes(
+        sessionId: String,
+        alertAtMinutes: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Result<SessionEntity> {
+        if (alertAtMinutes < 0) {
+            return Result.failure(IllegalArgumentException("Alert time must be 0 or more minutes"))
+        }
+        val result = database.withTransaction {
+            val session = sessionDao.getById(sessionId)
+                ?: return@withTransaction Result.failure(IllegalArgumentException("Session not found"))
+            if (!session.status.isActive) {
+                return@withTransaction Result.failure(IllegalStateException("Session is closed"))
+            }
+            val liveElapsed = SessionStateMachine.computeLiveActiveSeconds(
+                session.accumulatedActiveSeconds, session.status, session.runningSinceEpochMs, nowMs
+            )
+            val newLimit = alertAtMinutes * 60L
+            val resetTrigger = if (newLimit == 0L || newLimit <= session.alarmTriggeredForLimitSeconds) 0L
+                else session.alarmTriggeredForLimitSeconds
+            val resumeFromAlarm = session.status == SessionStatus.ALARM_DUE && (newLimit == 0L || newLimit > liveElapsed)
+            val updated = session.copy(
+                prepaidLimitSeconds = newLimit,
+                alarmTriggeredForLimitSeconds = resetTrigger,
+                status = if (resumeFromAlarm) SessionStatus.RUNNING else session.status,
+                runningSinceEpochMs = if (resumeFromAlarm) nowMs else session.runningSinceEpochMs,
+                updatedAtMs = nowMs
+            ).let { recalculateAndStamp(it, nowMs) }
+            sessionDao.upsert(updated)
+            Result.success(updated)
+        }
+        result.getOrNull()?.let {
+            alarmHook.stopRingingForSession(it.id)
+            if (it.prepaidLimitSeconds > 0L) alarmHook.syncSessionAlarm(it)
+            else alarmHook.cancelSessionAlarm(it.id)
+        }
+        return result
+    }
+
     suspend fun markSessionAlarmDue(
         sessionId: String,
         nowMs: Long = System.currentTimeMillis()
@@ -421,7 +518,11 @@ class GameCounterRepository(
         val updated = database.withTransaction {
             val session = sessionDao.getById(sessionId) ?: return@withTransaction null
             val snap = session.toSnapshot()
-            if (session.status == SessionStatus.ALARM_DUE || snap.alarmTriggeredForLimitSeconds >= snap.prepaidLimitSeconds) {
+            if (
+                session.status != SessionStatus.RUNNING ||
+                snap.prepaidLimitSeconds <= 0L ||
+                snap.alarmTriggeredForLimitSeconds >= snap.prepaidLimitSeconds
+            ) {
                 return@withTransaction null
             }
             val nextSnap = SessionStateMachine.markAlarmDue(snap, nowMs)
@@ -456,7 +557,8 @@ class GameCounterRepository(
         category: ExtraCategory,
         quantity: Int,
         unitPriceEtb: Double,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        extraId: String = UUID.randomUUID().toString()
     ): Result<SessionEntity> {
         if (name.isBlank() || quantity <= 0 || unitPriceEtb < 0.0) {
             return Result.failure(IllegalArgumentException("Valid item name, quantity, and price required"))
@@ -466,7 +568,7 @@ class GameCounterRepository(
                 ?: return@withTransaction Result.failure(IllegalArgumentException("Session not found"))
             val total = BillingEngine.roundCurrency(quantity * unitPriceEtb)
             val extra = SessionExtraEntity(
-                id = UUID.randomUUID().toString(),
+                id = extraId,
                 sessionId = sessionId,
                 name = name.trim(),
                 category = category,
@@ -479,6 +581,7 @@ class GameCounterRepository(
             val newExtrasTotal = extraDao.sumForSession(sessionId)
             val updated = session.copy(
                 extrasTotalEtb = BillingEngine.roundCurrency(newExtrasTotal),
+                lastAddedAtMs = nowMs,
                 updatedAtMs = nowMs
             ).let { recalculateAndStamp(it, nowMs) }
             sessionDao.upsert(updated)
@@ -632,6 +735,12 @@ class GameCounterRepository(
                 else -> paymentAmountEtb
             }
 
+            if (checkoutOption == SessionStatus.PARTIALLY_PAID && (effectivePayment.isNaN() || effectivePayment <= 0.0)) {
+                return@withTransaction Result.failure(
+                    IllegalArgumentException("Enter a valid partial payment amount greater than 0.")
+                )
+            }
+
             if (effectivePayment > 0.0) {
                 val valid = SessionStateMachine.validatePaymentAmount(effectivePayment, netDue)
                 if (valid.isFailure) {
@@ -676,7 +785,7 @@ class GameCounterRepository(
                 customerId = resolvedCustomer?.id,
                 customerNameSnapshot = resolvedCustomer?.name,
                 customerPhoneSnapshot = resolvedCustomer?.phone,
-                primaryWalletId = walletId,
+                primaryWalletId = if (effectivePayment > 0.0) walletId else null,
                 finishedAtMs = frozenSession.finishedAtMs ?: nowMs,
                 updatedAtMs = nowMs
             )
@@ -784,7 +893,7 @@ class GameCounterRepository(
                 currentSegmentMatches = newMatchCount.coerceAtLeast(0),
                 accumulatedActiveSeconds = nextSeconds,
                 currentSegmentSeconds = nextSeconds,
-                lockedSegmentChargeEtb = 0.0,
+                lockedSegmentChargeEtb = if (newManualTotalEtb != null) 0.0 else prev.lockedSegmentChargeEtb,
                 extrasTotalEtb = BillingEngine.roundCurrency(newExtrasTotalEtb.coerceAtLeast(0.0)),
                 manualTotalOverrideEtb = newManualTotalEtb?.let { BillingEngine.roundCurrency(it.coerceAtLeast(0.0)) },
                 primaryWalletId = newWalletId,

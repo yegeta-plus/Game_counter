@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -46,6 +47,8 @@ fun HistoryScreen(
     val wallets by repository.wallets.collectAsState(initial = emptyList())
     val settings by repository.settings.collectAsState(initial = SettingsEntity())
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var searchQuery by remember { mutableStateOf("") }
     var dateFilter by remember { mutableStateOf("") } // yyyyMMdd or yyyy-MM-dd
@@ -53,6 +56,8 @@ fun HistoryScreen(
     var activityFilter by remember { mutableStateOf<String?>(null) }
     var customerFilter by remember { mutableStateOf<String?>(null) }
     var statusFilter by remember { mutableStateOf<SessionStatus?>(null) }
+    val hasAnyFilter = searchQuery.isNotBlank() || dateFilter.isNotBlank() ||
+        stationFilter != null || activityFilter != null || customerFilter != null || statusFilter != null
 
     var editingSession by remember { mutableStateOf<SessionEntity?>(null) }
     var viewingAuditSessionId by remember { mutableStateOf<String?>(null) }
@@ -80,18 +85,35 @@ fun HistoryScreen(
         }
     }
 
-    LazyColumn(
+    Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = PlusZoneColors.MintWhite,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(innerPadding),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("History & Audit", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, color = PlusZoneColors.DeepInk)
-                TextButton(onClick = { viewingAuditSessionId = "ALL" }) {
-                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("All Audit (${auditLogs.size})")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (hasAnyFilter) {
+                        TextButton(onClick = {
+                            searchQuery = ""
+                            dateFilter = ""
+                            stationFilter = null
+                            activityFilter = null
+                            customerFilter = null
+                            statusFilter = null
+                        }) { Text("Clear", color = PlusZoneColors.Crimson) }
+                    }
+                    TextButton(onClick = { viewingAuditSessionId = "ALL" }) {
+                        Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("All Audit (${auditLogs.size})")
+                    }
                 }
             }
         }
@@ -106,7 +128,7 @@ fun HistoryScreen(
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { /* live filter */ }),
+                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                         modifier = Modifier.weight(1.4f)
                     )
                     OutlinedTextField(
@@ -115,6 +137,7 @@ fun HistoryScreen(
                         label = { Text("Date YYYYMMDD") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -230,6 +253,7 @@ fun HistoryScreen(
             }
         }
     }
+    }
 
     editingSession?.let { s ->
         PostFinishCorrectionDialog(
@@ -248,8 +272,12 @@ fun HistoryScreen(
                         newWalletId = walletId,
                         newStatus = status,
                         reasonSummary = reason
-                    )
-                    editingSession = null
+                    ).onSuccess {
+                        editingSession = null
+                        snackbarHostState.showSnackbar("Correction saved & logged.")
+                    }.onFailure { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Correction failed.")
+                    }
                 }
             }
         )
@@ -294,6 +322,13 @@ private fun PostFinishCorrectionDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("Every change creates an immutable audit log entry.", fontSize = 12.sp, color = PlusZoneColors.MutedInk)
+                if (session.lockedSegmentChargeEtb > 0.0) {
+                    Text(
+                        "Prior mode-switch charge (${BillingEngine.formatEtb(session.lockedSegmentChargeEtb, currency)}) is preserved unless Total Override is set.",
+                        fontSize = 11.sp,
+                        color = PlusZoneColors.Blue
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = matchesText,

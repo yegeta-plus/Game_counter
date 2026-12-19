@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -23,6 +24,7 @@ import com.pluszone.gamecounter.core.domain.ReportRange
 import com.pluszone.gamecounter.data.database.SettingsEntity
 import com.pluszone.gamecounter.data.repository.GameCounterRepository
 import com.pluszone.gamecounter.ui.theme.PlusZoneColors
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 @Composable
@@ -35,6 +37,9 @@ fun ReportsScreen(
     val payments by repository.payments.collectAsState(initial = emptyList())
     val settings by repository.settings.collectAsState(initial = SettingsEntity())
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedRange by remember { mutableStateOf(ReportRange.TODAY) }
     var startDateInput by remember { mutableStateOf(LocalDate.now().minusDays(7).toString()) }
@@ -53,8 +58,13 @@ fun ReportsScreen(
         )
     }
 
-    LazyColumn(
+    Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = PlusZoneColors.MintWhite,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(innerPadding),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -82,24 +92,35 @@ fun ReportsScreen(
 
         if (selectedRange == ReportRange.CUSTOM) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = startDateInput,
-                        onValueChange = { startDateInput = it },
-                        label = { Text("Start (YYYY-MM-DD)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = endDateInput,
-                        onValueChange = { endDateInput = it },
-                        label = { Text("End (YYYY-MM-DD)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { /* triggers recomposition */ }),
-                        modifier = Modifier.weight(1f)
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = startDateInput,
+                            onValueChange = { startDateInput = it },
+                            label = { Text("Start (YYYY-MM-DD)") },
+                            isError = parsedStart == null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = endDateInput,
+                            onValueChange = { endDateInput = it },
+                            label = { Text("End (YYYY-MM-DD)") },
+                            isError = parsedEnd == null,
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (parsedStart == null || parsedEnd == null) {
+                        Text(
+                            "Use YYYY-MM-DD format (e.g. 2026-12-19).",
+                            fontSize = 11.sp,
+                            color = PlusZoneColors.Crimson
+                        )
+                    }
                 }
             }
         }
@@ -109,8 +130,12 @@ fun ReportsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
-                        val file = PdfCsvExporter.exportPdf(context, summary, settings.currency, selectedRange.label)
-                        PdfCsvExporter.shareFile(context, file, "application/pdf")
+                        runCatching {
+                            val file = PdfCsvExporter.exportPdf(context, summary, settings.currency, selectedRange.label)
+                            PdfCsvExporter.shareFile(context, file, "application/pdf")
+                        }.onFailure { err ->
+                            scope.launch { snackbarHostState.showSnackbar("PDF export failed: ${err.message}") }
+                        }
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Crimson)
@@ -121,8 +146,12 @@ fun ReportsScreen(
                 }
                 Button(
                     onClick = {
-                        val file = PdfCsvExporter.exportCsv(context, summary, settings.currency, selectedRange.label)
-                        PdfCsvExporter.shareFile(context, file, "text/csv")
+                        runCatching {
+                            val file = PdfCsvExporter.exportCsv(context, summary, settings.currency, selectedRange.label)
+                            PdfCsvExporter.shareFile(context, file, "text/csv")
+                        }.onFailure { err ->
+                            scope.launch { snackbarHostState.showSnackbar("CSV export failed: ${err.message}") }
+                        }
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 46.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Emerald)
@@ -161,6 +190,7 @@ fun ReportsScreen(
         item { BreakdownCard("Income by Wallet", summary.byWallet, settings.currency, PlusZoneColors.DeepInk) }
         item { BreakdownCard("Income by Customer", summary.byCustomer, settings.currency, PlusZoneColors.Emerald) }
         item { BreakdownCard("Receivables Leaderboard", summary.receivablesLeaderboard, settings.currency, PlusZoneColors.Crimson) }
+    }
     }
 }
 

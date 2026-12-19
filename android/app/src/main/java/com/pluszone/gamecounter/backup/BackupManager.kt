@@ -131,6 +131,7 @@ class BackupManager(
         val payload = preview.envelope.payload
 
         return runCatching {
+            var importedCount = 0
             database.withTransaction {
                 if (replaceExistingConflicts) {
                     database.clearAllTables()
@@ -152,6 +153,7 @@ class BackupManager(
                 val sessionsToImport = payload.sessions.filter {
                     it.id !in existingSessionIds && it.sessionCode !in existingSessionCodes
                 }
+                importedCount = sessionsToImport.size
                 val importedSessionIds = sessionsToImport.map { it.id }.toSet()
 
                 database.sessionDao().upsertAll(sessionsToImport)
@@ -162,7 +164,7 @@ class BackupManager(
                 }
                 database.auditLogDao().insertAll(payload.auditLogs.filter { it.sessionId in importedSessionIds })
             }
-            "Restored ${payload.sessions.size} session(s) and ${payload.customers.size} customer(s) cleanly."
+            "Restored $importedCount session(s) and ${payload.customers.size} customer(s) cleanly."
         }
     }
 
@@ -172,6 +174,6 @@ class BackupManager(
     }
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 4
     }
 }

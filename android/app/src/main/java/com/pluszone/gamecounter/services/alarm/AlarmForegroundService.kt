@@ -47,6 +47,7 @@ class AlarmForegroundService : Service() {
                     activeAlarmSessions.clear()
                 }
                 if (activeAlarmSessions.isEmpty()) {
+                    isRunning = false
                     stopAlarmHardware()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -67,6 +68,7 @@ class AlarmForegroundService : Service() {
                 val sessionCode = intent.getStringExtra(EXTRA_SESSION_CODE) ?: ""
 
                 activeAlarmSessions[sessionId] = stationName
+                isRunning = true
                 val notification = buildAlarmNotification(
                     sessionId = sessionId,
                     stationName = activeAlarmSessions.values.joinToString(", "),
@@ -199,11 +201,15 @@ class AlarmForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         stopAlarmHardware()
         super.onDestroy()
     }
 
     companion object {
+        @Volatile
+        var isRunning: Boolean = false
+
         const val ACTION_START_ALARM = "com.pluszone.gamecounter.START_ALARM"
         const val ACTION_STOP_ALARM = "com.pluszone.gamecounter.STOP_ALARM"
         const val EXTRA_SESSION_ID = "extra_session_id"

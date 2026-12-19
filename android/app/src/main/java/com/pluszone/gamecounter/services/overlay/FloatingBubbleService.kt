@@ -6,11 +6,15 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +30,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -54,10 +59,12 @@ import com.pluszone.gamecounter.data.database.ActivityEntity
 import com.pluszone.gamecounter.data.database.SessionEntity
 import com.pluszone.gamecounter.data.database.StationEntity
 import com.pluszone.gamecounter.services.notification.NotificationChannels
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewModelStoreOwner {
 
@@ -66,12 +73,16 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     override val savedStateRegistry: SavedStateRegistry get() = savedStateRegistryController.savedStateRegistry
     override val viewModelStore: ViewModelStore = ViewModelStore()
 
+    private var dismissView: ComposeView? = null
     private var bubbleView: ComposeView? = null
     private var panelView: ComposeView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var holdJob: Job? = null
 
     private var isExpanded = mutableStateOf(false)
+    private var isDraggingBubble = mutableStateOf(false)
+    private var isOverDismissTarget = mutableStateOf(false)
     private var isMainUiVisible = false
     private var isBubbleEnabled = true
 
@@ -123,6 +134,40 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
         val repo = app.container.repository
         val prefs = app.container.preferencesStore
 
+        val density = resources.displayMetrics.density
+        val dismissBottomMarginPx = (48f * density).toInt()
+        val dismissRadiusPx = 66f * density
+        val dismissHitRadiusPx = 96f * density
+
+        // Attach dismiss target BEFORE bubble so the bubble renders on top while dragging over it.
+        if (dismissView == null) {
+            val dismissLp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dismissBottomMarginPx
+            }
+
+            val view = ComposeView(this).apply {
+                visibility = View.GONE
+                setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+                setViewTreeLifecycleOwner(this@FloatingBubbleService)
+                setViewTreeViewModelStoreOwner(this@FloatingBubbleService)
+                setViewTreeSavedStateRegistryOwner(this@FloatingBubbleService)
+                setContent {
+                    DismissTargetUi(isHovered = isOverDismissTarget.value)
+                }
+            }
+            dismissView = view
+            runCatching { windowManager.addView(view, dismissLp) }
+        }
+
         if (bubbleView == null) {
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -142,6 +187,7 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
             var startX = 0
             var startY = 0
             var moved = false
+            var pointerDown = false
 
             val view = ComposeView(this).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -157,23 +203,75 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
                             startX = lp.x
                             startY = lp.y
                             moved = false
+                            pointerDown = true
+                            isOverDismissTarget.value = false
+                            holdJob?.cancel()
+                            holdJob = lifecycleScope.launch {
+                                delay(220L)
+                                if (pointerDown && !isExpanded.value) {
+                                    isDraggingBubble.value = true
+                                    updateOverlayVisibility()
+                                }
+                            }
                             true
                         }
                         MotionEvent.ACTION_MOVE -> {
                             val dx = (event.rawX - downRawX).toInt()
                             val dy = (event.rawY - downRawY).toInt()
-                            if (abs(dx) > 8 || abs(dy) > 8) moved = true
-                            lp.x = (startX + dx).coerceAtLeast(0)
-                            lp.y = (startY + dy).coerceAtLeast(40)
+                            if (abs(dx) > 8 || abs(dy) > 8) {
+                                moved = true
+                                if (!isDraggingBubble.value) {
+                                    isDraggingBubble.value = true
+                                    updateOverlayVisibility()
+                                }
+                            }
+
+                            val (screenW, screenH) = screenSizePx()
+                            val maxX = (screenW - width).coerceAtLeast(0)
+                            val maxY = (screenH - height).coerceAtLeast(40)
+                            lp.x = (startX + dx).coerceIn(0, maxX)
+                            lp.y = (startY + dy).coerceIn(40, maxY)
                             runCatching { windowManager.updateViewLayout(this, lp) }
+
+                            if (isDraggingBubble.value) {
+                                val targetCenterX = screenW / 2f
+                                val targetCenterY = screenH - dismissBottomMarginPx - dismissRadiusPx
+                                val dist = hypot(event.rawX - targetCenterX, event.rawY - targetCenterY)
+                                val nowHovered = dist <= dismissHitRadiusPx
+                                if (nowHovered && !isOverDismissTarget.value) {
+                                    triggerDismissTick()
+                                }
+                                isOverDismissTarget.value = nowHovered
+                            }
                             true
                         }
                         MotionEvent.ACTION_UP -> {
-                            if (moved) {
-                                lifecycleScope.launch { prefs.saveBubblePosition(lp.x, lp.y) }
-                            } else {
-                                lifecycleScope.launch { prefs.saveBubbleExpanded(true) }
+                            pointerDown = false
+                            holdJob?.cancel()
+                            val shouldDismiss = isDraggingBubble.value && isOverDismissTarget.value
+                            isDraggingBubble.value = false
+                            isOverDismissTarget.value = false
+                            updateOverlayVisibility()
+
+                            when {
+                                shouldDismiss -> {
+                                    dismissBubble()
+                                }
+                                moved -> {
+                                    lifecycleScope.launch { prefs.saveBubblePosition(lp.x, lp.y) }
+                                }
+                                else -> {
+                                    lifecycleScope.launch { prefs.saveBubbleExpanded(true) }
+                                }
                             }
+                            true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            pointerDown = false
+                            holdJob?.cancel()
+                            isDraggingBubble.value = false
+                            isOverDismissTarget.value = false
+                            updateOverlayVisibility()
                             true
                         }
                         else -> false
@@ -265,12 +363,50 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     private fun updateOverlayVisibility() {
         val shouldShow = isBubbleEnabled && !isMainUiVisible && Settings.canDrawOverlays(this)
         bubbleView?.visibility = if (shouldShow && !isExpanded.value) View.VISIBLE else View.GONE
+        dismissView?.visibility = if (shouldShow && !isExpanded.value && isDraggingBubble.value) View.VISIBLE else View.GONE
         panelView?.visibility = if (shouldShow && isExpanded.value) View.VISIBLE else View.GONE
     }
 
     private fun hideAllOverlays() {
+        isDraggingBubble.value = false
+        isOverDismissTarget.value = false
+        dismissView?.visibility = View.GONE
         bubbleView?.visibility = View.GONE
         panelView?.visibility = View.GONE
+    }
+
+    private fun dismissBubble() {
+        val repo = (application as PlusZoneApplication).container.repository
+        hideAllOverlays()
+        isBubbleEnabled = false
+        lifecycleScope.launch {
+            val current = repo.getSettingsOnce()
+            repo.updateSettings(current.copy(floatingBubbleEnabled = false))
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private fun screenSizePx(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val dm = resources.displayMetrics
+            dm.widthPixels to dm.heightPixels
+        }
+    }
+
+    private fun triggerDismissTick() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            }
+            vibrator?.vibrate(VibrationEffect.createOneShot(25L, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
     }
 
     private fun buildForegroundNotification(): Notification {
@@ -290,8 +426,12 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     }
 
     override fun onDestroy() {
+        holdJob?.cancel()
+        holdJob = null
+        dismissView?.let { runCatching { windowManager.removeView(it) } }
         bubbleView?.let { runCatching { windowManager.removeView(it) } }
         panelView?.let { runCatching { windowManager.removeView(it) } }
+        dismissView = null
         bubbleView = null
         panelView = null
         viewModelStore.clear()
@@ -301,6 +441,50 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     companion object {
         const val NOTIFICATION_ID = 7003
         const val EXTRA_CHECKOUT_SESSION_ID = "extra_checkout_session_id"
+    }
+}
+
+@Composable
+private fun DismissTargetUi(isHovered: Boolean) {
+    val scale by animateFloatAsState(
+        targetValue = if (isHovered) 1.2f else 1f,
+        label = "dismiss_target_scale"
+    )
+    Column(
+        modifier = Modifier.padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            modifier = Modifier
+                .size(64.dp)
+                .scale(scale),
+            shape = CircleShape,
+            color = if (isHovered) Color(0xFFD9433B) else Color(0xFFD9433B).copy(alpha = 0.88f),
+            shadowElevation = if (isHovered) 12.dp else 6.dp,
+            border = BorderStroke(if (isHovered) 3.dp else 2.dp, Color.White)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Drop here to dismiss floating bubble",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF22302A).copy(alpha = if (isHovered) 0.92f else 0.72f)
+        ) {
+            Text(
+                text = if (isHovered) "Release to dismiss" else "Drop to dismiss",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
     }
 }
 
@@ -540,8 +724,10 @@ private fun OverlayStationRow(
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF22302A)
                         )
+                        val lastAddedMins = ((nowMs - (session.lastAddedAtMs ?: session.startedAtMs)).coerceAtLeast(0L)) / 60_000L
+                        val lastAddedTag = if (lastAddedMins < 1L) "now" else "${lastAddedMins}m ago"
                         Text(
-                            text = "${session.matchCount}m • ${BillingEngine.formatEtb(breakdown.finalTotalEtb, currency)}",
+                            text = "${session.matchCount}g • $lastAddedTag • ${BillingEngine.formatEtb(breakdown.finalTotalEtb, currency)}",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF2E9E5B)

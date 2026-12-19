@@ -91,6 +91,7 @@ data class SessionEntity(
     val startedAtMs: Long,
     val finishedAtMs: Long? = null,
     val backdatedReferenceMs: Long? = null,
+    val lastAddedAtMs: Long? = null,
     val notes: String = "",
     val updatedAtMs: Long = startedAtMs
 )

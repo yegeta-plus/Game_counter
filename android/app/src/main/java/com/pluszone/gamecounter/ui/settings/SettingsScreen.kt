@@ -131,13 +131,17 @@ fun SettingsScreen(
     }
 
     fun saveBusinessConfig() {
-        val interval = intervalText.toIntOrNull()?.coerceIn(1, 180) ?: 10
+        val parsedInterval = intervalText.toIntOrNull()
+        if (parsedInterval == null || parsedInterval !in 1..180) {
+            scope.launch { snackbarHostState.showSnackbar("Timed interval must be between 1 and 180 minutes.") }
+            return
+        }
         scope.launch {
             repository.updateSettings(
                 settings.copy(
                     businessName = businessName.ifBlank { "PlusZone" },
                     currency = currency.ifBlank { "ETB" },
-                    timedIntervalMinutes = interval,
+                    timedIntervalMinutes = parsedInterval,
                     quickExtraAmountsCsv = quickExtrasCsv,
                     quickDepositAmountsCsv = quickDepositsCsv
                 )
@@ -243,10 +247,14 @@ fun SettingsScreen(
                                 scope.launch {
                                     repository.updateSettings(settings.copy(floatingBubbleEnabled = checked))
                                     val svcIntent = Intent(context, FloatingBubbleService::class.java)
-                                    if (checked && Settings.canDrawOverlays(context)) {
-                                        ContextCompat.startForegroundService(context, svcIntent)
-                                    } else if (!checked) {
-                                        context.stopService(svcIntent)
+                                    if (checked) {
+                                        if (Settings.canDrawOverlays(context)) {
+                                            runCatching { ContextCompat.startForegroundService(context, svcIntent) }
+                                        } else {
+                                            snackbarHostState.showSnackbar("Enable 'Display Over Other Apps' below to show the bubble.")
+                                        }
+                                    } else {
+                                        runCatching { context.stopService(svcIntent) }
                                     }
                                 }
                             }
@@ -356,39 +364,66 @@ fun SettingsScreen(
 
                 SectionCard("Permissions & Background Reliability") {
                     PermissionRow("Display Over Other Apps (TikTok Bubble)", hasOverlay) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                            )
+                        }.onFailure {
+                            scope.launch { snackbarHostState.showSnackbar("Open Android Settings to allow overlay permission.") }
+                        }
                     }
                     PermissionRow("Notifications & Full-Screen Alerts", hasNotifications) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifications) {
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            context.startActivity(
-                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                            )
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                )
+                            }.onFailure {
+                                scope.launch { snackbarHostState.showSnackbar("Open Android Settings to manage notifications.") }
+                            }
                         }
                     }
                     PermissionRow("Exact Alarms (Prepaid Time's Up)", hasExactAlarm) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            context.startActivity(
-                                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
-                            )
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+                                )
+                            }.onFailure {
+                                scope.launch { snackbarHostState.showSnackbar("Open Android Settings to allow exact alarms.") }
+                            }
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Exact alarms are enabled automatically on this Android version.") }
                         }
                     }
                     PermissionRow("Battery Optimization Exemption", isBatteryExempt) {
-                        context.startActivity(
-                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
-                        )
+                        runCatching {
+                            context.startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+                            )
+                        }.onFailure {
+                            scope.launch { snackbarHostState.showSnackbar("Open Android Battery Settings to set Unrestricted.") }
+                        }
                     }
                     OutlinedButton(
                         onClick = {
-                            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                            val ringtone = RingtoneManager.getRingtone(context, uri)
-                            ringtone?.play()
-                            scope.launch {
-                                kotlinx.coroutines.delay(2000L)
-                                ringtone?.stop()
+                            runCatching {
+                                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                                val ringtone = uri?.let { RingtoneManager.getRingtone(context, it) }
+                                if (ringtone == null) {
+                                    scope.launch { snackbarHostState.showSnackbar("No default alarm sound configured on device.") }
+                                } else {
+                                    ringtone.play()
+                                    scope.launch {
+                                        kotlinx.coroutines.delay(2000L)
+                                        runCatching { ringtone.stop() }
+                                    }
+                                }
+                            }.onFailure {
+                                scope.launch { snackbarHostState.showSnackbar("Could not preview alarm sound.") }
                             }
                         },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp)
@@ -456,10 +491,15 @@ fun SettingsScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = {
-                            scope.launch {
-                                preferencesStore.saveErpApiKey(erpToken)
-                                repository.updateSettings(settings.copy(erpEnabled = true, erpBaseUrl = erpUrl.trim()))
-                                snackbarHostState.showSnackbar("ERP settings saved & connected.")
+                            val clean = erpUrl.trim()
+                            if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
+                                scope.launch { snackbarHostState.showSnackbar("Enter a valid http(s) ERP URL first.") }
+                            } else {
+                                scope.launch {
+                                    preferencesStore.saveErpApiKey(erpToken)
+                                    repository.updateSettings(settings.copy(erpEnabled = true, erpBaseUrl = clean))
+                                    snackbarHostState.showSnackbar("ERP settings saved & connected.")
+                                }
                             }
                         }),
                         modifier = Modifier.fillMaxWidth()
@@ -467,10 +507,15 @@ fun SettingsScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         Button(
                             onClick = {
-                                scope.launch {
-                                    preferencesStore.saveErpApiKey(erpToken)
-                                    repository.updateSettings(settings.copy(erpEnabled = true, erpBaseUrl = erpUrl.trim()))
-                                    snackbarHostState.showSnackbar("ERP connected. Conflict policy: Local DB Authoritative.")
+                                val clean = erpUrl.trim()
+                                if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
+                                    scope.launch { snackbarHostState.showSnackbar("Enter a valid http(s) ERP URL first.") }
+                                } else {
+                                    scope.launch {
+                                        preferencesStore.saveErpApiKey(erpToken)
+                                        repository.updateSettings(settings.copy(erpEnabled = true, erpBaseUrl = clean))
+                                        snackbarHostState.showSnackbar("ERP connected. Conflict policy: Local DB Authoritative.")
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 44.dp),
@@ -539,8 +584,13 @@ fun SettingsScreen(
             },
             onDelete = {
                 scope.launch {
-                    repository.deleteActivity(act)
-                    editingActivity = null
+                    val remaining = activities.count { it.stationId == act.stationId && it.id != act.id && it.isEnabled }
+                    if (remaining == 0) {
+                        snackbarHostState.showSnackbar("Keep at least 1 enabled activity on this station.")
+                    } else {
+                        repository.deleteActivity(act)
+                        editingActivity = null
+                    }
                 }
             }
         )
@@ -711,6 +761,7 @@ private fun ActivityEditorDialog(
                     OutlinedTextField(
                         value = gamePriceText,
                         onValueChange = { gamePriceText = it },
+                        enabled = billingMode != BillingMode.TIME,
                         label = { Text("Per Game ($currency)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
@@ -719,6 +770,7 @@ private fun ActivityEditorDialog(
                     OutlinedTextField(
                         value = timedPriceText,
                         onValueChange = { timedPriceText = it },
+                        enabled = billingMode != BillingMode.GAME,
                         label = { Text("Timed ($currency)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),

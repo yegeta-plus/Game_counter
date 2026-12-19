@@ -18,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -43,6 +44,7 @@ fun CustomerDirectoryScreen(
     val wallets by repository.enabledWallets.collectAsState(initial = emptyList())
     val settings by repository.settings.collectAsState(initial = SettingsEntity())
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
 
     var searchQuery by remember { mutableStateOf("") }
     var editingCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
@@ -70,6 +72,7 @@ fun CustomerDirectoryScreen(
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -201,9 +204,15 @@ private fun CustomerDetailAndSettleDialog(
     var unpaidSessions by remember { mutableStateOf<List<SessionEntity>>(emptyList()) }
     var paymentHistory by remember { mutableStateOf<List<PaymentEntity>>(emptyList()) }
     var selectedSessionId by remember { mutableStateOf<String?>(null) }
-    var selectedWalletId by remember(wallets) { mutableStateOf(wallets.firstOrNull()?.id) }
+    var selectedWalletId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(wallets) {
+        if (selectedWalletId == null || wallets.none { it.id == selectedWalletId }) {
+            selectedWalletId = wallets.firstOrNull()?.id
+        }
+    }
     var payAmountText by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
     var refreshTrigger by remember { mutableIntStateOf(0) }
 
     val timeFormatter = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault()) }
@@ -211,16 +220,35 @@ private fun CustomerDetailAndSettleDialog(
     LaunchedEffect(row.customer.id, refreshTrigger) {
         unpaidSessions = repository.database.sessionDao().getUnpaidForCustomer(row.customer.id)
         paymentHistory = repository.database.paymentDao().getForCustomer(row.customer.id)
-        if (selectedSessionId == null || unpaidSessions.none { it.id == selectedSessionId }) {
-            selectedSessionId = unpaidSessions.firstOrNull()?.id
-            payAmountText = unpaidSessions.firstOrNull()?.outstandingBalanceEtb?.toString().orEmpty()
+        if (unpaidSessions.isEmpty()) {
+            selectedSessionId = null
+            payAmountText = ""
+            errorMsg = null
+        } else if (selectedSessionId == null || unpaidSessions.none { it.id == selectedSessionId }) {
+            selectedSessionId = unpaidSessions.first().id
+            payAmountText = unpaidSessions.first().outstandingBalanceEtb.toString()
         }
     }
 
     fun submitSettlement() {
-        val targetId = selectedSessionId ?: return
-        val walletId = selectedWalletId ?: return
-        val amount = payAmountText.toDoubleOrNull() ?: return
+        if (isSubmitting) return
+        val targetId = selectedSessionId
+        if (targetId == null) {
+            errorMsg = "Select an unpaid session first."
+            return
+        }
+        val walletId = selectedWalletId
+        if (walletId == null) {
+            errorMsg = "Please enable or select a payment wallet."
+            return
+        }
+        val amount = payAmountText.toDoubleOrNull()
+        if (amount == null || amount <= 0.0) {
+            errorMsg = "Enter a valid settlement amount greater than 0."
+            return
+        }
+        isSubmitting = true
+        errorMsg = null
         scope.launch {
             repository.settleReceivableBalance(
                 sessionId = targetId,
@@ -228,10 +256,12 @@ private fun CustomerDetailAndSettleDialog(
                 amountEtb = amount,
                 idempotencyKey = UUID.randomUUID().toString()
             ).onSuccess {
+                isSubmitting = false
                 errorMsg = null
                 refreshTrigger++
             }.onFailure { err ->
-                errorMsg = err.message
+                isSubmitting = false
+                errorMsg = err.message ?: "Failed to record payment."
             }
         }
     }
@@ -278,10 +308,11 @@ private fun CustomerDetailAndSettleDialog(
 
                     Button(
                         onClick = { submitSettlement() },
+                        enabled = !isSubmitting,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Emerald)
                     ) {
-                        Text("Record Payment")
+                        Text(if (isSubmitting) "Recording..." else "Record Payment")
                     }
                 } else {
                     Text("No outstanding unpaid sessions.", color = PlusZoneColors.Emerald, fontWeight = FontWeight.SemiBold)

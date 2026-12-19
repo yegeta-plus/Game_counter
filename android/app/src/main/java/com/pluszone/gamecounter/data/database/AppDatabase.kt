@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
         BackupMetadataEntity::class,
         ErpSyncQueueEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(RoomConverters::class)
@@ -59,6 +59,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE sessions ADD COLUMN lastAddedAtMs INTEGER DEFAULT NULL"
+                )
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "UPDATE activities SET billingMode = 'GAME', timedPricePerIntervalEtb = 0.0 WHERE id LIKE '%_fc27'"
+                )
+                db.execSQL(
+                    "UPDATE sessions SET allowedBillingMode = 'GAME', snapshotTimedPriceEtb = 0.0 WHERE activityId LIKE '%_fc27' AND activeBillingMode = 'GAME'"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase {
             lateinit var instance: AppDatabase
             instance = Room.databaseBuilder(
@@ -66,7 +85,7 @@ abstract class AppDatabase : RoomDatabase() {
                 AppDatabase::class.java,
                 DATABASE_NAME
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
@@ -129,23 +148,23 @@ object DefaultCatalog {
 
     fun defaultActivities(): List<ActivityEntity> = listOf(
         // PS5 1
-        ActivityEntity("ps5_1_fc27", "ps5_1", "FC27 Single Player", ActivityType.FC, BillingMode.BOTH, 20.0, 20.0, 1),
+        ActivityEntity("ps5_1_fc27", "ps5_1", "FC27 Single Player", ActivityType.FC, BillingMode.GAME, 20.0, 0.0, 1),
         ActivityEntity("ps5_1_gta6", "ps5_1", "GTA 6", ActivityType.GTA, BillingMode.TIME, 0.0, 30.0, 2),
         // PS5 2
-        ActivityEntity("ps5_2_fc27", "ps5_2", "FC27 Single Player", ActivityType.FC, BillingMode.BOTH, 20.0, 20.0, 1),
+        ActivityEntity("ps5_2_fc27", "ps5_2", "FC27 Single Player", ActivityType.FC, BillingMode.GAME, 20.0, 0.0, 1),
         ActivityEntity("ps5_2_gta6", "ps5_2", "GTA 6", ActivityType.GTA, BillingMode.TIME, 0.0, 30.0, 2),
-        // PS4 1
-        ActivityEntity("ps4_1_fc27", "ps4_1", "FC27 Single Player", ActivityType.FC, BillingMode.BOTH, 15.0, 15.0, 1),
+        // PS4 1 (Car Simulator is the only game supporting both per-game and timer billing)
+        ActivityEntity("ps4_1_fc27", "ps4_1", "FC27 Single Player", ActivityType.FC, BillingMode.GAME, 15.0, 0.0, 1),
         ActivityEntity("ps4_1_gta5", "ps4_1", "GTA 5", ActivityType.GTA, BillingMode.TIME, 0.0, 15.0, 2),
         ActivityEntity("ps4_1_car", "ps4_1", "Car Simulator", ActivityType.CAR, BillingMode.BOTH, 20.0, 20.0, 3),
         // PS4 2
-        ActivityEntity("ps4_2_fc27", "ps4_2", "FC27 Single Player", ActivityType.FC, BillingMode.BOTH, 15.0, 15.0, 1),
+        ActivityEntity("ps4_2_fc27", "ps4_2", "FC27 Single Player", ActivityType.FC, BillingMode.GAME, 15.0, 0.0, 1),
         ActivityEntity("ps4_2_gta5", "ps4_2", "GTA 5", ActivityType.GTA, BillingMode.TIME, 0.0, 15.0, 2),
         // PS4 3
-        ActivityEntity("ps4_3_fc27", "ps4_3", "FC27 Single Player", ActivityType.FC, BillingMode.BOTH, 15.0, 15.0, 1),
+        ActivityEntity("ps4_3_fc27", "ps4_3", "FC27 Single Player", ActivityType.FC, BillingMode.GAME, 15.0, 0.0, 1),
         ActivityEntity("ps4_3_gta5", "ps4_3", "GTA 5", ActivityType.GTA, BillingMode.TIME, 0.0, 15.0, 2),
         // PS4 4
-        ActivityEntity("ps4_4_fc27", "ps4_4", "FC27 Single Player", ActivityType.FC, BillingMode.BOTH, 15.0, 15.0, 1),
+        ActivityEntity("ps4_4_fc27", "ps4_4", "FC27 Single Player", ActivityType.FC, BillingMode.GAME, 15.0, 0.0, 1),
         ActivityEntity("ps4_4_gta5", "ps4_4", "GTA 5", ActivityType.GTA, BillingMode.TIME, 0.0, 15.0, 2),
         // VR
         ActivityEntity("vr_1_games", "vr_1", "VR Games", ActivityType.VR, BillingMode.GAME, 30.0, 0.0, 1)

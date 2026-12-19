@@ -94,11 +94,13 @@ class FullScreenAlarmActivity : ComponentActivity() {
                             scope.launch {
                                 if (sessionId.isNotBlank()) {
                                     repo.stopAlarmKeepSession(sessionId, resumeImmediately = false)
+                                } else if (AlarmForegroundService.isRunning) {
+                                    runCatching {
+                                        startService(Intent(this@FullScreenAlarmActivity, AlarmForegroundService::class.java).apply {
+                                            action = AlarmForegroundService.ACTION_STOP_ALARM
+                                        })
+                                    }
                                 }
-                                startService(Intent(this@FullScreenAlarmActivity, AlarmForegroundService::class.java).apply {
-                                    action = AlarmForegroundService.ACTION_STOP_ALARM
-                                    putExtra(AlarmForegroundService.EXTRA_SESSION_ID, sessionId)
-                                })
                                 finish()
                             }
                         },

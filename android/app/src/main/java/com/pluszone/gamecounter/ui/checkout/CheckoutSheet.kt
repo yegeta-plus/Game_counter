@@ -46,7 +46,12 @@ fun CheckoutSheet(
     val scope = rememberCoroutineScope()
 
     var checkoutOption by remember { mutableStateOf(SessionStatus.PAID) }
-    var selectedWalletId by remember(wallets) { mutableStateOf(wallets.firstOrNull()?.id) }
+    var selectedWalletId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(wallets) {
+        if (selectedWalletId == null || wallets.none { it.id == selectedWalletId }) {
+            selectedWalletId = wallets.firstOrNull()?.id
+        }
+    }
     var loserPaysTarget by remember(session.id) { mutableStateOf(session.loserPaysTarget) }
     var manualOverrideText by remember { mutableStateOf("") }
     var partialAmountText by remember { mutableStateOf("") }
@@ -55,6 +60,7 @@ fun CheckoutSheet(
     var customerPhone by remember { mutableStateOf(session.customerPhoneSnapshot.orEmpty()) }
     var notes by remember { mutableStateOf(session.notes) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isSubmitting by remember { mutableStateOf(false) }
     val checkoutIdempotencyKey = remember(session.id) { UUID.randomUUID().toString() }
 
     val overrideVal = manualOverrideText.toDoubleOrNull()?.coerceAtLeast(0.0)
@@ -63,12 +69,26 @@ fun CheckoutSheet(
     val effectiveNetDue = BillingEngine.roundCurrency((effectiveTotal - session.prepaidDepositEtb).coerceAtLeast(0.0))
 
     fun submitCheckout() {
+        if (isSubmitting) return
         val payAmt = when (checkoutOption) {
             SessionStatus.PAID -> effectiveNetDue
             SessionStatus.UNPAID -> 0.0
-            SessionStatus.PARTIALLY_PAID -> partialAmountText.toDoubleOrNull() ?: -1.0
+            SessionStatus.PARTIALLY_PAID -> {
+                val parsed = partialAmountText.toDoubleOrNull()
+                if (parsed == null || parsed <= 0.0) {
+                    errorMsg = "Enter a valid partial payment amount greater than 0."
+                    return
+                }
+                if (parsed > effectiveNetDue) {
+                    errorMsg = "Partial payment cannot exceed net payable (${BillingEngine.formatEtb(effectiveNetDue, settings.currency)})."
+                    return
+                }
+                parsed
+            }
             else -> 0.0
         }
+        errorMsg = null
+        isSubmitting = true
         scope.launch {
             repository.checkoutSession(
                 sessionId = session.id,
@@ -83,8 +103,10 @@ fun CheckoutSheet(
                 idempotencyKey = checkoutIdempotencyKey,
                 notes = notes
             ).onSuccess { completed ->
+                isSubmitting = false
                 onCompleted("Checked out ${completed.sessionCode} (${completed.status.label})")
             }.onFailure { err ->
+                isSubmitting = false
                 errorMsg = err.message ?: "Checkout failed"
             }
         }
@@ -259,11 +281,12 @@ fun CheckoutSheet(
 
             Button(
                 onClick = { submitCheckout() },
+                enabled = !isSubmitting,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Emerald),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Confirm Checkout", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                Text(if (isSubmitting) "Processing..." else "Confirm Checkout", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
             }
             Spacer(Modifier.height(16.dp))
         }

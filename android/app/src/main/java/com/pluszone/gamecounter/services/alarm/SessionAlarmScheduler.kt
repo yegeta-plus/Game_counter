@@ -49,11 +49,12 @@ class SessionAlarmScheduler(private val context: Context) : AlarmSyncHook {
     }
 
     override suspend fun stopRingingForSession(sessionId: String) {
+        if (!AlarmForegroundService.isRunning) return
         val intent = Intent(context, AlarmForegroundService::class.java).apply {
             action = AlarmForegroundService.ACTION_STOP_ALARM
             putExtra(AlarmForegroundService.EXTRA_SESSION_ID, sessionId)
         }
-        context.startService(intent)
+        runCatching { context.startService(intent) }
     }
 
     fun scheduleExactOrFallback(sessionId: String, stationName: String, triggerAtMs: Long) {
