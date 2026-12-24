@@ -14,6 +14,8 @@ import {
 } from '../types';
 import { playTestAlarm2s } from '../lib/alarmAudio';
 import { buildBackupJson, previewBackupJson, triggerFileDownload } from '../lib/storage';
+import { FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID } from '../lib/firebase';
+import { User } from 'firebase/auth';
 
 interface SettingsViewProps {
   db: AppDatabaseState;
@@ -26,6 +28,12 @@ interface SettingsViewProps {
   onRestoreBackup: (preview: BackupPreview, replaceAll: boolean) => void;
   onResetAllData: () => void;
   onNotify: (message: string, tone: 'info' | 'error' | 'success') => void;
+  onPreviewBubble?: () => void;
+  staffUser?: User | null;
+  onSignInStaff?: () => void;
+  onSignOutStaff?: () => void;
+  onSyncSessionsNow?: () => void;
+  onCheckConnection?: () => void;
 }
 
 export function SettingsView({
@@ -39,6 +47,12 @@ export function SettingsView({
   onRestoreBackup,
   onResetAllData,
   onNotify,
+  onPreviewBubble,
+  staffUser,
+  onSignInStaff,
+  onSignOutStaff,
+  onSyncSessionsNow,
+  onCheckConnection,
 }: SettingsViewProps) {
   const { settings, stations, activities, wallets } = db;
   const fileRef = useRef<HTMLInputElement>(null);
@@ -194,7 +208,7 @@ export function SettingsView({
           </label>
         </div>
 
-        <div className="flex flex-wrap gap-6 pt-1">
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 pt-1">
           <label className="inline-flex items-center gap-2 text-sm text-[#22302A] cursor-pointer">
             <input
               type="checkbox"
@@ -211,9 +225,21 @@ export function SettingsView({
               onChange={(e) => onUpdateSettings({ floatingBubbleEnabled: e.target.checked })}
               className="w-4 h-4 accent-[#2E9E5B]"
             />
-            Show Floating Quick-Control Bubble
+            Floating Bubble Overlay (Outside App — Native Android)
           </label>
+          {onPreviewBubble && (
+            <button
+              type="button"
+              onClick={onPreviewBubble}
+              className="h-9 px-3 rounded-lg border border-[#DCE8DF] bg-[#F6FBF7] hover:border-[#2E9E5B] text-xs font-semibold text-[#22302A] cursor-pointer"
+            >
+              Preview Floating Bubble
+            </button>
+          )}
         </div>
+        <p className="text-[11px] text-[#5D6F66]">
+          On Android, the floating bubble stays hidden inside PlusZone and only appears over other apps. Tap it for Quick Add, or drag it to the bottom X to close.
+        </p>
       </section>
 
       {/* Stations & Games CRUD */}
@@ -499,38 +525,64 @@ export function SettingsView({
         )}
       </section>
 
-      {/* Optional Disconnected ERP Config */}
-      <section className="bg-white border border-[#DCE8DF] rounded-2xl p-5 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-[#22302A]">Optional ERP Sync Settings</h2>
-            <p className="text-xs text-[#5D6F66]">Stored locally only — this app operates offline by default.</p>
-          </div>
-          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22302A] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.erpEnabled}
-              onChange={(e) => onUpdateSettings({ erpEnabled: e.target.checked })}
-              className="accent-[#2E9E5B]"
-            />
-            Enabled
-          </label>
+      {/* Firebase Firestore ERP Sync */}
+      <section className="bg-white border border-[#DCE8DF] rounded-2xl p-5 space-y-4">
+        <div>
+          <h2 className="text-sm font-bold text-[#22302A]">Firestore Database & ERP Sync</h2>
+          <p className="text-xs text-[#5D6F66] mt-0.5">
+            Synced to <span className="font-mono">{FIREBASE_PROJECT_ID}</span> using forced long polling and offline local storage. Station sessions write to <span className="font-mono">station_sessions</span> so <span className="font-mono">erp_state/main</span> is never overwritten.
+          </p>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <input
-            type="url"
-            value={settings.erpBaseUrl}
-            onChange={(e) => onUpdateSettings({ erpBaseUrl: e.target.value })}
-            placeholder="https://erp.example.com"
-            className="h-10 px-3 rounded-lg border border-[#DCE8DF] text-xs font-mono"
-          />
-          <input
-            type="password"
-            value={settings.erpApiKey}
-            onChange={(e) => onUpdateSettings({ erpApiKey: e.target.value })}
-            placeholder="Optional ERP token"
-            className="h-10 px-3 rounded-lg border border-[#DCE8DF] text-xs font-mono"
-          />
+
+        <div className="bg-[#F6FBF7] border border-[#DCE8DF] rounded-xl p-3 text-[11px] font-mono text-[#5D6F66] break-all">
+          Database ID: {FIRESTORE_DATABASE_ID}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {staffUser ? (
+            <>
+              <span className="text-xs font-semibold text-[#22302A] mr-2">
+                Signed in: {staffUser.displayName || staffUser.email}
+              </span>
+              {onSignOutStaff && (
+                <button
+                  type="button"
+                  onClick={onSignOutStaff}
+                  className="h-9 px-3.5 rounded-lg border border-[#DCE8DF] bg-white hover:bg-[#F6FBF7] text-xs font-semibold text-[#22302A] cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              )}
+            </>
+          ) : (
+            onSignInStaff && (
+              <button
+                type="button"
+                onClick={onSignInStaff}
+                className="h-9 px-3.5 rounded-lg bg-[#22302A] text-white text-xs font-semibold cursor-pointer"
+              >
+                Sign In with Google
+              </button>
+            )
+          )}
+          {onSyncSessionsNow && (
+            <button
+              type="button"
+              onClick={onSyncSessionsNow}
+              className="h-9 px-3.5 rounded-lg bg-[#2E9E5B] text-white text-xs font-semibold cursor-pointer"
+            >
+              Sync Sessions Now
+            </button>
+          )}
+          {onCheckConnection && (
+            <button
+              type="button"
+              onClick={onCheckConnection}
+              className="h-9 px-3.5 rounded-lg border border-[#DCE8DF] bg-white hover:bg-[#F6FBF7] text-xs font-semibold text-[#22302A] cursor-pointer"
+            >
+              Test Connection
+            </button>
+          )}
         </div>
       </section>
 

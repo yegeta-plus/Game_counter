@@ -86,6 +86,14 @@ export interface SessionEntity {
   backdatedReferenceMs: number | null;
   lastAddedAtMs: number | null;
   updatedAtMs: number;
+  smsVerified?: boolean;
+  smsVerificationProvider?: string;
+  smsVerificationRef?: string;
+  smsVerificationAmountEtb?: number;
+  smsVerificationSender?: string;
+  smsVerifiedAtMs?: number | null;
+  smsVerifiedBy?: string;
+  smsOverrideReason?: string;
 }
 
 export interface CustomerEntity {
@@ -165,7 +173,26 @@ export interface AppDatabaseState {
   bubble: BubblePreferences;
 }
 
-export type MainTab = 'home' | 'reports' | 'history' | 'settings' | 'customers';
+export type MainTab = 'home' | 'verify' | 'reports' | 'history' | 'settings' | 'customers';
+
+export interface ReviewQueueItem {
+  id: string;
+  createdAtMs: number;
+  provider: string;
+  providerKey: 'telebirr' | 'ebirr' | 'cbe' | 'bank';
+  expectedAmountEtb: number;
+  lookupQuery: string;
+  reason: string;
+  rawSms?: string;
+  reference?: string;
+  sessionId?: string | null;
+  sessionCode?: string | null;
+  requestedBy: string;
+  status: 'pending' | 'approved' | 'rejected';
+  resolvedBy?: string;
+  resolvedAtMs?: number;
+  resolutionNote?: string;
+}
 
 export interface CustomerSummaryRow {
   customer: CustomerEntity;

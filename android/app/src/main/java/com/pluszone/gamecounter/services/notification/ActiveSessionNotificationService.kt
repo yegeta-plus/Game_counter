@@ -44,7 +44,7 @@ class ActiveSessionNotificationService : LifecycleService() {
             else -> "Ready for gaming sessions"
         }
         return NotificationCompat.Builder(this, NotificationChannels.SESSION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_pluszone)
+            .setSmallIcon(R.drawable.ic_stat_pluszone)
             .setContentTitle("PlusZone Game Counter")
             .setContentText(text)
             .setOngoing(true)

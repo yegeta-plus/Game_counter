@@ -64,6 +64,7 @@ import com.pluszone.gamecounter.core.session.SessionStateMachine
 import com.pluszone.gamecounter.data.database.ActivityEntity
 import com.pluszone.gamecounter.data.database.SessionEntity
 import com.pluszone.gamecounter.data.database.StationEntity
+import com.pluszone.gamecounter.data.repository.OverlayVisibilityState
 import com.pluszone.gamecounter.services.notification.NotificationChannels
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -89,7 +90,8 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     private var isExpanded = mutableStateOf(false)
     private var isDraggingBubble = mutableStateOf(false)
     private var isOverDismissTarget = mutableStateOf(false)
-    private var isMainUiVisible = false
+    private var isMainUiVisible = true
+    private var isAlarmUiVisible = false
     private var isBubbleEnabled = true
 
     override fun onCreate() {
@@ -106,12 +108,19 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
         lifecycleScope.launch {
             combine(
                 prefs.overlayPreferences,
-                prefs.mainUiVisible,
+                OverlayVisibilityState.mainUiVisible,
+                OverlayVisibilityState.alarmUiVisible,
                 repo.settings
-            ) { overlayPref, mainVisible, settings ->
-                Triple(overlayPref, mainVisible, settings.floatingBubbleEnabled)
-            }.collect { (overlayPref, mainVisible, bubbleEnabled) ->
+            ) { overlayPref, mainVisible, alarmVisible, settings ->
+                arrayOf(overlayPref, mainVisible, alarmVisible, settings.floatingBubbleEnabled)
+            }.collect { values ->
+                val overlayPref = values[0] as com.pluszone.gamecounter.data.repository.OverlayPreferences
+                val mainVisible = values[1] as Boolean
+                val alarmVisible = values[2] as Boolean
+                val bubbleEnabled = values[3] as Boolean
+
                 isMainUiVisible = mainVisible
+                isAlarmUiVisible = alarmVisible
                 isBubbleEnabled = bubbleEnabled
                 isExpanded.value = overlayPref.isExpanded
 
@@ -243,7 +252,9 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
                                 val targetCenterX = screenW / 2f
                                 val targetCenterY = screenH - dismissBottomMarginPx - dismissRadiusPx
                                 val dist = hypot(event.rawX - targetCenterX, event.rawY - targetCenterY)
-                                val nowHovered = dist <= dismissHitRadiusPx
+                                val inBottomCloseZone =
+                                    event.rawY >= screenH - 180f * density && abs(event.rawX - targetCenterX) <= 130f * density
+                                val nowHovered = dist <= dismissHitRadiusPx || inBottomCloseZone
                                 if (nowHovered && !isOverDismissTarget.value) {
                                     triggerDismissTick()
                                 }
@@ -374,7 +385,10 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     }
 
     private fun updateOverlayVisibility() {
-        val shouldShow = isBubbleEnabled && !isMainUiVisible && Settings.canDrawOverlays(this)
+        val shouldShow = isBubbleEnabled &&
+            !isMainUiVisible &&
+            !isAlarmUiVisible &&
+            Settings.canDrawOverlays(this)
         bubbleView?.visibility = if (shouldShow && !isExpanded.value) View.VISIBLE else View.GONE
         dismissView?.visibility = if (shouldShow && !isExpanded.value && isDraggingBubble.value) View.VISIBLE else View.GONE
         panelView?.visibility = if (shouldShow && isExpanded.value) View.VISIBLE else View.GONE
@@ -389,10 +403,13 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
     }
 
     private fun dismissBubble() {
-        val repo = (application as PlusZoneApplication).container.repository
+        val container = (application as PlusZoneApplication).container
+        val repo = container.repository
+        val prefs = container.preferencesStore
         hideAllOverlays()
         isBubbleEnabled = false
         lifecycleScope.launch {
+            prefs.saveBubbleExpanded(false)
             val current = repo.getSettingsOnce()
             repo.updateSettings(current.copy(floatingBubbleEnabled = false))
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -430,9 +447,9 @@ class FloatingBubbleService : LifecycleService(), SavedStateRegistryOwner, ViewM
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, NotificationChannels.SESSION_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_pluszone)
+            .setSmallIcon(R.drawable.ic_stat_pluszone)
             .setContentTitle("PlusZone Floating Counter Active")
-            .setContentText("Quick-control bubble appears when you switch to other apps.")
+            .setContentText("Quick-control bubble appears only outside PlusZone.")
             .setOngoing(true)
             .setContentIntent(openPi)
             .build()

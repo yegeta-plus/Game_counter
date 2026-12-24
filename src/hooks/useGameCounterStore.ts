@@ -9,6 +9,7 @@ import {
   ExtraCategory,
   LoserPaysTarget,
   PlayerMode,
+  ReviewQueueItem,
   SessionEntity,
   SessionExtraEntity,
   SessionStatus,
@@ -30,6 +31,68 @@ import {
 } from '../lib/stateMachine';
 import { loadDatabaseState, saveDatabaseState } from '../lib/storage';
 import { startAlarmLoop, stopAlarmLoop } from '../lib/alarmAudio';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { auth, testConnection } from '../lib/firebase';
+import {
+  ConfirmedTransaction,
+  fetchConfirmedTransactions,
+  resolveDigitalProvider,
+  signInStaffWithGoogle,
+  signOutStaff,
+  submitPendingIncome,
+  syncStationSession,
+} from '../lib/firestoreSync';
+import {
+  buildPaymentUniqueKey,
+  ClaimRecord,
+  DEFAULT_SMS_SETTINGS,
+  ParsedSmsPayment,
+  SmsVerificationSettings,
+} from '../lib/smsParser';
+
+const LOCAL_SMS_KEY = 'pluszone_local_sms_v1';
+const SMS_SETTINGS_KEY = 'pluszone_sms_settings_v1';
+const SMS_REVIEW_KEY = 'pluszone_sms_review_v1';
+
+function loadLocalSmsList(): ParsedSmsPayment[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SMS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ParsedSmsPayment[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalSmsList(list: ParsedSmsPayment[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_SMS_KEY, JSON.stringify(list.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
+function loadSmsSettings(): SmsVerificationSettings {
+  try {
+    const raw = window.localStorage.getItem(SMS_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SMS_SETTINGS;
+    return { ...DEFAULT_SMS_SETTINGS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_SMS_SETTINGS;
+  }
+}
+
+function loadReviewQueue(): ReviewQueueItem[] {
+  try {
+    const raw = window.localStorage.getItem(SMS_REVIEW_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ReviewQueueItem[]) : [];
+  } catch {
+    return [];
+  }
+}
 
 export interface ToastNotice {
   id: string;
@@ -69,10 +132,82 @@ export function useGameCounterStore() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [toast, setToast] = useState<ToastNotice | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const [staffUser, setStaffUser] = useState<User | null>(null);
+  const [confirmedTransactions, setConfirmedTransactions] = useState<ConfirmedTransaction[]>([]);
+  const [localSmsTransactions, setLocalSmsTransactions] = useState<ParsedSmsPayment[]>(() => loadLocalSmsList());
+  const [smsSettings, setSmsSettings] = useState<SmsVerificationSettings>(() => loadSmsSettings());
+  const [reviewQueue, setReviewQueue] = useState<ReviewQueueItem[]>(() => loadReviewQueue());
+  const [loadingConfirmed, setLoadingConfirmed] = useState(false);
+  const lastSyncedUpdatedAtRef = useRef<Map<string, number>>(new Map());
+  const syncTimerRef = useRef<number | null>(null);
+  const didInitSyncedMapRef = useRef(false);
+
+  useEffect(() => {
+    saveLocalSmsList(localSmsTransactions);
+  }, [localSmsTransactions]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SMS_SETTINGS_KEY, JSON.stringify(smsSettings));
+    } catch {
+      // ignore storage errors
+    }
+  }, [smsSettings]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SMS_REVIEW_KEY, JSON.stringify(reviewQueue.slice(0, 200)));
+    } catch {
+      // ignore storage errors
+    }
+  }, [reviewQueue]);
 
   useEffect(() => {
     saveDatabaseState(db);
   }, [db]);
+
+  // Guarded startup connection check + auth listener (no enableNetwork call)
+  useEffect(() => {
+    testConnection().catch(() => undefined);
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setStaffUser(user);
+    });
+    return unsub;
+  }, []);
+
+  // Debounced background sync to `station_sessions/{sessionId}` (keeps `erp_state/main` untouched)
+  useEffect(() => {
+    if (!didInitSyncedMapRef.current) {
+      didInitSyncedMapRef.current = true;
+      db.sessions.forEach((s) => lastSyncedUpdatedAtRef.current.set(s.id, s.updatedAtMs));
+      return;
+    }
+
+    const dirty = db.sessions.filter(
+      (s) => (lastSyncedUpdatedAtRef.current.get(s.id) ?? 0) < s.updatedAtMs
+    );
+    if (dirty.length === 0) return;
+
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      dirty.forEach((session) => {
+        syncStationSession(session).then((res) => {
+          if (res.ok) {
+            lastSyncedUpdatedAtRef.current.set(session.id, session.updatedAtMs);
+          }
+        });
+      });
+    }, 1200);
+
+    return () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, [db.sessions]);
 
   const showToast = useCallback((message: string, tone: ToastNotice['tone'] = 'info', onUndo?: () => void) => {
     if (toastTimerRef.current !== null) {
@@ -169,6 +304,36 @@ export function useGameCounterStore() {
     () => db.sessions.filter((s) => isSessionActive(s.status)),
     [db.sessions]
   );
+
+  const usedSmsRefMap = useMemo(() => {
+    const map = new Map<string, string>();
+    db.sessions.forEach((s) => {
+      if (s.smsVerified && s.smsVerificationRef) {
+        map.set(s.smsVerificationRef.toLowerCase(), s.sessionCode);
+        if (s.smsVerificationProvider) {
+          map.set(buildPaymentUniqueKey(s.smsVerificationProvider, s.smsVerificationRef), s.sessionCode);
+        }
+      }
+    });
+    return map;
+  }, [db.sessions]);
+
+  const claimedPaymentMap = useMemo(() => {
+    const map = new Map<string, ClaimRecord>();
+    db.sessions.forEach((s) => {
+      if (s.smsVerified && s.smsVerificationRef && s.smsVerificationProvider) {
+        const key = buildPaymentUniqueKey(s.smsVerificationProvider, s.smsVerificationRef);
+        map.set(key, {
+          sessionId: s.id,
+          sessionCode: s.sessionCode,
+          stationName: s.stationNameSnapshot,
+          cashierName: s.smsVerifiedBy || 'Counter Cashier',
+          verifiedAtMs: s.smsVerifiedAtMs ?? s.updatedAtMs,
+        });
+      }
+    });
+    return map;
+  }, [db.sessions]);
 
   const finishedSessions = useMemo(
     () =>
@@ -752,6 +917,7 @@ export function useGameCounterStore() {
       customerName: string;
       customerPhone: string;
       notes: string;
+      sendToErpPending?: boolean;
     }) => {
       const ts = Date.now();
       const snap = dbRef.current;
@@ -918,6 +1084,52 @@ export function useGameCounterStore() {
           sessions: prev.sessions.map((s) => (s.id === session.id ? completed : s)),
         };
       });
+
+      // Optionally submit pending/unpaid digital payment to `income_pending_confirmation`
+      if (params.sendToErpPending) {
+        const expectedAmount =
+          params.status === 'PAID'
+            ? checkPayment
+            : roundCurrency(Math.max(0, checkBreakdown.finalTotalEtb - checkSession.prepaidDepositEtb - checkPayment));
+        if (expectedAmount > 0) {
+          const walletObj =
+            snap.wallets.find((w) => w.id === params.walletId) ??
+            snap.wallets.find((w) => w.isEnabled) ??
+            null;
+          const provider = resolveDigitalProvider(walletObj);
+          const customerRef =
+            params.customerName.trim() ||
+            params.customerPhone.trim() ||
+            checkSession.customerNameSnapshot ||
+            checkSession.customerPhoneSnapshot ||
+            undefined;
+          const noteParts = [
+            checkSession.sessionCode,
+            checkSession.stationNameSnapshot,
+            checkSession.activityNameSnapshot,
+            params.notes.trim(),
+          ].filter(Boolean);
+          submitPendingIncome({
+            id: makeId('inc'),
+            expectedAmount,
+            status: 'pending',
+            staffId: auth.currentUser?.uid ?? 'local_counter',
+            staffName: auth.currentUser?.displayName ?? auth.currentUser?.email ?? undefined,
+            customerRef,
+            targetProvider: provider,
+            notes: noteParts.join(' · '),
+          }).then((res) => {
+            if (res.ok) {
+              showToast(`Checkout saved & sent to ERP review (${expectedAmount.toFixed(2)} ETB).`, 'success');
+            } else if (res.offline) {
+              showToast('Checkout saved locally (offline — resend to ERP when online).', 'info');
+            } else {
+              showToast(`Checkout saved locally. ERP sync failed: ${res.error ?? 'Check permissions.'}`, 'error');
+            }
+          });
+          return true;
+        }
+      }
 
       showToast('Checkout saved.', 'success');
       return true;
@@ -1247,12 +1459,279 @@ export function useGameCounterStore() {
     showToast('Database reset to default 7 stations.', 'info');
   }, [showToast]);
 
+  const refreshConfirmedTransactions = useCallback(async () => {
+    setLoadingConfirmed(true);
+    const res = await fetchConfirmedTransactions(50);
+    setLoadingConfirmed(false);
+    if (res.ok && res.data) {
+      setConfirmedTransactions(res.data);
+      showToast(`Loaded ${res.data.length} confirmed SMS payment(s).`, 'success');
+    } else if (res.offline) {
+      showToast('Offline — showing local data only.', 'info');
+    } else {
+      showToast(res.error ?? 'Could not load SMS confirmations.', 'error');
+    }
+  }, [showToast]);
+
+  const syncAllSessionsNow = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      showToast('Device is offline — sessions remain saved locally.', 'info');
+      return;
+    }
+    const list = dbRef.current.sessions;
+    if (list.length === 0) {
+      showToast('No sessions to sync yet.', 'info');
+      return;
+    }
+    let okCount = 0;
+    let lastError = '';
+    for (const s of list) {
+      const res = await syncStationSession(s);
+      if (res.ok) {
+        okCount += 1;
+        lastSyncedUpdatedAtRef.current.set(s.id, s.updatedAtMs);
+      } else if (res.error) {
+        lastError = res.error;
+      }
+    }
+    if (okCount === list.length) {
+      showToast(`Synced ${okCount} session(s) to station_sessions.`, 'success');
+    } else {
+      showToast(`Synced ${okCount}/${list.length} session(s). ${lastError}`.trim(), 'error');
+    }
+  }, [showToast]);
+
+  const checkFirestoreConnection = useCallback(async () => {
+    const res = await testConnection();
+    showToast(res.message, res.ok ? 'success' : res.offline ? 'info' : 'error');
+  }, [showToast]);
+
+  const handleSignInStaff = useCallback(async () => {
+    const res = await signInStaffWithGoogle();
+    if (res.ok && res.data) {
+      showToast(`Signed in as ${res.data.name}.`, 'success');
+    } else if (res.error) {
+      showToast(`Sign-in failed: ${res.error}`, 'error');
+    }
+  }, [showToast]);
+
+  const handleSignOutStaff = useCallback(async () => {
+    const res = await signOutStaff();
+    if (res.ok) {
+      showToast('Signed out. Local offline counter remains active.', 'info');
+    }
+  }, [showToast]);
+
+  const saveLocalSmsTransaction = useCallback((tx: ParsedSmsPayment) => {
+    setLocalSmsTransactions((prev) => {
+      const refLower = tx.reference.toLowerCase();
+      const filtered = prev.filter((item) => item.reference.toLowerCase() !== refLower);
+      return [tx, ...filtered].slice(0, 200);
+    });
+  }, []);
+
+  const updateSmsSettings = useCallback((next: Partial<SmsVerificationSettings>) => {
+    setSmsSettings((prev) => ({ ...prev, ...next }));
+  }, []);
+
+  const verifySessionWithSms = useCallback(
+    (params: { sessionId: string; tx: ParsedSmsPayment; overrideReason?: string }) => {
+      const snap = dbRef.current;
+      const session = snap.sessions.find((s) => s.id === params.sessionId);
+      if (!session) {
+        showToast('Session not found.', 'error');
+        return;
+      }
+      // Strict non-overridable guard for wrong CBE receiving account
+      if (!params.tx.companyIncome) {
+        showToast('NOT_COMPANY_INCOME: Wrong CBE receiving account. Override is disabled.', 'error');
+        return;
+      }
+      const uniqueKey = buildPaymentUniqueKey(params.tx.providerKey, params.tx.reference);
+      const conflictSession = snap.sessions.find(
+        (s) =>
+          s.id !== session.id &&
+          s.smsVerified &&
+          s.smsVerificationRef &&
+          buildPaymentUniqueKey(s.smsVerificationProvider || '', s.smsVerificationRef) === uniqueKey
+      );
+      if (conflictSession) {
+        const cashier = conflictSession.smsVerifiedBy || 'Counter Cashier';
+        showToast(
+          `ALREADY_USED: ${params.tx.reference} was claimed on ${conflictSession.sessionCode} by ${cashier}.`,
+          'error'
+        );
+        return;
+      }
+      const ts = Date.now();
+      const actor = auth.currentUser?.displayName || smsSettings.cashierName || 'Counter Cashier';
+      setDb((prev) => ({
+        ...prev,
+        sessions: prev.sessions.map((s) =>
+          s.id === params.sessionId
+            ? {
+                ...s,
+                smsVerified: true,
+                smsVerificationProvider: params.tx.provider,
+                smsVerificationRef: params.tx.reference,
+                smsVerificationAmountEtb: params.tx.amount,
+                smsVerificationSender: params.tx.senderName || params.tx.senderPhone || '',
+                smsVerifiedAtMs: ts,
+                smsVerifiedBy: actor,
+                smsOverrideReason: params.overrideReason,
+                updatedAtMs: ts,
+              }
+            : s
+        ),
+        auditLogs: [
+          {
+            id: makeId('audit'),
+            sessionId: session.id,
+            sessionCode: session.sessionCode,
+            action: params.overrideReason ? 'SMS_PAYMENT_OVERRIDE' : 'SMS_PAYMENT_VERIFIED',
+            previousValue: session.smsVerified ? `Ref ${session.smsVerificationRef ?? ''}` : 'Unverified',
+            newValue: `${params.tx.provider} ${params.tx.amount.toFixed(2)} ETB (Ref: ${params.tx.reference}) by ${actor}`,
+            reason:
+              params.overrideReason ||
+              (params.tx.source === 'pasted_sms' ? 'Parsed bank SMS' : 'Matched Firestore transactions_confirmed'),
+            timestampMs: ts,
+          },
+          ...prev.auditLogs,
+        ],
+      }));
+      showToast(`Verified ${session.sessionCode} with ${params.tx.provider} (${params.tx.reference}).`, 'success');
+    },
+    [showToast, smsSettings.cashierName]
+  );
+
+  const enqueueReviewItem = useCallback(
+    (item: Omit<ReviewQueueItem, 'id' | 'createdAtMs' | 'status'>) => {
+      const entry: ReviewQueueItem = {
+        ...item,
+        id: makeId('rev'),
+        createdAtMs: Date.now(),
+        status: 'pending',
+      };
+      setReviewQueue((prev) => [entry, ...prev]);
+      showToast('Sent to Supervisor Review Queue.', 'info');
+    },
+    [showToast]
+  );
+
+  const resolveReviewItem = useCallback(
+    (params: { itemId: string; decision: 'approved' | 'rejected'; reason: string; sessionId?: string | null }) => {
+      const ts = Date.now();
+      const actor = auth.currentUser?.displayName || smsSettings.cashierName || 'Supervisor';
+      const targetItem = reviewQueue.find((r) => r.id === params.itemId);
+      if (!targetItem) return;
+
+      setReviewQueue((prev) =>
+        prev.map((item) =>
+          item.id === params.itemId
+            ? {
+                ...item,
+                status: params.decision,
+                resolvedBy: actor,
+                resolvedAtMs: ts,
+                resolutionNote: params.reason,
+              }
+            : item
+        )
+      );
+
+      setDb((prev) => ({
+        ...prev,
+        sessions:
+          params.decision === 'approved' && params.sessionId
+            ? prev.sessions.map((s) =>
+                s.id === params.sessionId
+                  ? {
+                      ...s,
+                      smsVerified: true,
+                      smsVerificationProvider: targetItem.provider,
+                      smsVerificationRef: targetItem.reference || `SUP_${targetItem.id.slice(-6).toUpperCase()}`,
+                      smsVerificationAmountEtb: targetItem.expectedAmountEtb,
+                      smsVerifiedAtMs: ts,
+                      smsVerifiedBy: actor,
+                      smsOverrideReason: params.reason,
+                      updatedAtMs: ts,
+                    }
+                  : s
+              )
+            : prev.sessions,
+        auditLogs: [
+          {
+            id: makeId('audit'),
+            sessionId: params.sessionId || targetItem.id,
+            sessionCode: targetItem.sessionCode || 'REVIEW',
+            action: params.decision === 'approved' ? 'SUPERVISOR_OVERRIDE_APPROVED' : 'SUPERVISOR_OVERRIDE_REJECTED',
+            previousValue: `${targetItem.provider} ${targetItem.expectedAmountEtb.toFixed(2)} ETB (pending review)`,
+            newValue: `${params.decision.toUpperCase()} by ${actor}`,
+            reason: params.reason,
+            timestampMs: ts,
+          },
+          ...prev.auditLogs,
+        ],
+      }));
+
+      showToast(`Review item ${params.decision} and logged in Audit Trail.`, 'success');
+    },
+    [reviewQueue, showToast, smsSettings.cashierName]
+  );
+
+  const flagSessionPendingErp = useCallback(
+    (sessionId: string, expectedAmountEtb: number, wallet: WalletEntity | null) => {
+      const snap = dbRef.current;
+      const session = snap.sessions.find((s) => s.id === sessionId);
+      if (!session || expectedAmountEtb <= 0) return;
+      const provider = resolveDigitalProvider(wallet);
+      submitPendingIncome({
+        id: makeId('inc'),
+        expectedAmount: expectedAmountEtb,
+        status: 'flagged_unconfirmed',
+        staffId: auth.currentUser?.uid ?? 'local_counter',
+        staffName: auth.currentUser?.displayName ?? auth.currentUser?.email ?? undefined,
+        customerRef: session.customerNameSnapshot || session.customerPhoneSnapshot || undefined,
+        targetProvider: provider,
+        notes: `${session.sessionCode} · ${session.stationNameSnapshot} · No matching SMS received yet`,
+      }).then((res) => {
+        if (res.ok) {
+          showToast(`Flagged ${session.sessionCode} in ERP review queue.`, 'info');
+        } else if (res.offline) {
+          showToast('Offline — flag in ERP once back online.', 'info');
+        } else {
+          showToast(`Could not flag in ERP: ${res.error ?? 'Check permissions.'}`, 'error');
+        }
+      });
+    },
+    [showToast]
+  );
+
   return {
     db,
     nowMs,
     toast,
     dismissToast,
     showToast,
+    staffUser,
+    confirmedTransactions,
+    localSmsTransactions,
+    usedSmsRefMap,
+    claimedPaymentMap,
+    smsSettings,
+    reviewQueue,
+    loadingConfirmed,
+    refreshConfirmedTransactions,
+    saveLocalSmsTransaction,
+    updateSmsSettings,
+    verifySessionWithSms,
+    enqueueReviewItem,
+    resolveReviewItem,
+    flagSessionPendingErp,
+    syncAllSessionsNow,
+    checkFirestoreConnection,
+    handleSignInStaff,
+    handleSignOutStaff,
     enabledStations,
     enabledWallets,
     activeSessions,

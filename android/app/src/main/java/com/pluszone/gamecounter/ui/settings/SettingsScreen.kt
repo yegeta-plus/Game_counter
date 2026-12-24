@@ -2,6 +2,7 @@ package com.pluszone.gamecounter.ui.settings
 
 import android.Manifest
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -359,11 +360,14 @@ fun SettingsScreen(
                 val hasExactAlarm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
                 } else true
+                val hasFullScreenIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() == true
+                } else true
                 val isBatteryExempt = context.getSystemService(PowerManager::class.java)
                     ?.isIgnoringBatteryOptimizations(context.packageName) == true
 
                 SectionCard("Permissions & Background Reliability") {
-                    PermissionRow("Display Over Other Apps (TikTok Bubble)", hasOverlay) {
+                    PermissionRow("Display Over Other Apps (Outside-App Bubble)", hasOverlay) {
                         runCatching {
                             context.startActivity(
                                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
@@ -372,7 +376,7 @@ fun SettingsScreen(
                             scope.launch { snackbarHostState.showSnackbar("Open Android Settings to allow overlay permission.") }
                         }
                     }
-                    PermissionRow("Notifications & Full-Screen Alerts", hasNotifications) {
+                    PermissionRow("Notifications & Alerts", hasNotifications) {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotifications) {
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
@@ -383,6 +387,22 @@ fun SettingsScreen(
                             }.onFailure {
                                 scope.launch { snackbarHostState.showSnackbar("Open Android Settings to manage notifications.") }
                             }
+                        }
+                    }
+                    PermissionRow("Lock-Screen Alarms (Full-Screen Display)", hasFullScreenIntent) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }.onFailure {
+                                scope.launch { snackbarHostState.showSnackbar("Open Android Settings → Special app access → Full-screen intents.") }
+                            }
+                        } else {
+                            scope.launch { snackbarHostState.showSnackbar("Lock-screen full-screen alarms are enabled automatically on this Android version.") }
                         }
                     }
                     PermissionRow("Exact Alarms (Prepaid Time's Up)", hasExactAlarm) {

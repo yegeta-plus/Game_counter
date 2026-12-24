@@ -5,11 +5,35 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 
 private val Context.plusZoneDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "pluszone_preferences"
 )
+
+/**
+ * Synchronous in-process visibility guard so the floating bubble NEVER flashes
+ * inside MainActivity or over the lock-screen FullScreenAlarmActivity while
+ * DataStore persists asynchronously.
+ */
+object OverlayVisibilityState {
+    private val _mainUiVisible = MutableStateFlow(true)
+    val mainUiVisible: StateFlow<Boolean> = _mainUiVisible.asStateFlow()
+
+    private val _alarmUiVisible = MutableStateFlow(false)
+    val alarmUiVisible: StateFlow<Boolean> = _alarmUiVisible.asStateFlow()
+
+    fun setMainUiVisible(visible: Boolean) {
+        _mainUiVisible.value = visible
+    }
+
+    fun setAlarmUiVisible(visible: Boolean) {
+        _alarmUiVisible.value = visible
+    }
+}
 
 data class OverlayPreferences(
     val bubbleX: Int = 24,
@@ -36,7 +60,7 @@ class PreferencesStore(private val context: Context) {
     }
 
     val mainUiVisible: Flow<Boolean> = context.plusZoneDataStore.data.map { prefs ->
-        prefs[Keys.MAIN_UI_VISIBLE] ?: false
+        prefs[Keys.MAIN_UI_VISIBLE] ?: true
     }
 
     val erpApiKey: Flow<String> = context.plusZoneDataStore.data.map { prefs ->
@@ -57,6 +81,7 @@ class PreferencesStore(private val context: Context) {
     }
 
     suspend fun setMainUiVisible(visible: Boolean) {
+        OverlayVisibilityState.setMainUiVisible(visible)
         context.plusZoneDataStore.edit { prefs ->
             prefs[Keys.MAIN_UI_VISIBLE] = visible
         }

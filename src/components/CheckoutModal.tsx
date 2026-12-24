@@ -29,6 +29,7 @@ interface CheckoutModalProps {
     customerName: string;
     customerPhone: string;
     notes: string;
+    sendToErpPending?: boolean;
   }) => boolean;
   onClose: () => void;
 }
@@ -54,6 +55,7 @@ export function CheckoutModal({
   const [customerName, setCustomerName] = useState<string>(session.customerNameSnapshot);
   const [customerPhone, setCustomerPhone] = useState<string>(session.customerPhoneSnapshot);
   const [notes, setNotes] = useState<string>(session.notes);
+  const [sendToErpPending, setSendToErpPending] = useState(false);
 
   const liveElapsed = computeLiveActiveSeconds(
     session.accumulatedActiveSeconds,
@@ -91,6 +93,7 @@ export function CheckoutModal({
       customerName,
       customerPhone,
       notes,
+      sendToErpPending,
     });
     if (ok) onClose();
   };
@@ -341,6 +344,22 @@ export function CheckoutModal({
             placeholder="Optional session note"
             className="w-full h-10 px-3 rounded-lg border border-[#DCE8DF] text-sm text-[#22302A] focus:outline-none focus:border-[#2E9E5B]"
           />
+
+          {/* Optional ERP Pending Payment Queue */}
+          <label className="flex items-start gap-2.5 text-xs text-[#22302A] bg-[#F6FBF7] border border-[#DCE8DF] rounded-xl px-3 py-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sendToErpPending}
+              onChange={(e) => setSendToErpPending(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-[#2E9E5B] shrink-0"
+            />
+            <span>
+              <span className="font-semibold">Send to ERP pending confirmation</span>
+              <span className="block text-[11px] text-[#5D6F66] mt-0.5">
+                Writes to <span className="font-mono">income_pending_confirmation</span> as <span className="font-mono">pending</span> (ETB) for SMS/ERP review.
+              </span>
+            </span>
+          </label>
 
           {/* Actions */}
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#DCE8DF]">

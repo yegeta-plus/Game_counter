@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.pluszone.gamecounter.data.repository.OverlayVisibilityState
 import com.pluszone.gamecounter.services.overlay.FloatingBubbleService
 import com.pluszone.gamecounter.ui.checkout.CheckoutSheet
 import com.pluszone.gamecounter.ui.customers.CustomerDirectoryScreen
@@ -136,11 +137,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // Synchronously hide floating bubble before the first frame of MainActivity renders
+        OverlayVisibilityState.setMainUiVisible(true)
+    }
+
     override fun onResume() {
         super.onResume()
+        OverlayVisibilityState.setMainUiVisible(true)
         val container = (application as PlusZoneApplication).container
         lifecycleScope.launch {
-            // Hides floating bubble while main counter screen is visible
             container.preferencesStore.setMainUiVisible(true)
             val cfg = container.repository.getSettingsOnce()
             if (cfg.floatingBubbleEnabled && Settings.canDrawOverlays(this@MainActivity)) {
@@ -152,12 +159,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onPause() {
+    override fun onStop() {
+        // Reveal floating bubble only when MainActivity leaves the screen (e.g. user switches to another app)
+        OverlayVisibilityState.setMainUiVisible(false)
         val container = (application as PlusZoneApplication).container
         lifecycleScope.launch {
-            // Re-displays floating bubble when user leaves to TikTok or other apps
             container.preferencesStore.setMainUiVisible(false)
         }
-        super.onPause()
+        super.onStop()
     }
 }

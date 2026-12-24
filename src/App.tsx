@@ -4,6 +4,7 @@ import {
   Clock,
   Gamepad2,
   Settings,
+  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -18,6 +19,8 @@ import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
 import { FloatingBubble } from './components/FloatingBubble';
 import { FullScreenAlarmModal } from './components/FullScreenAlarmModal';
+import { SmsVerifyModal } from './components/SmsVerifyModal';
+import { VerifyPaymentsView } from './components/VerifyPaymentsView';
 
 function parseCsvAmounts(csv: string, fallback: number[]): number[] {
   const nums = csv
@@ -29,9 +32,10 @@ function parseCsvAmounts(csv: string, fallback: number[]): number[] {
 
 const NAV_ITEMS: { id: MainTab; label: string; icon: typeof Gamepad2 }[] = [
   { id: 'home', label: 'Home', icon: Gamepad2 },
+  { id: 'verify', label: 'Verify', icon: ShieldCheck },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'history', label: 'History', icon: Clock },
-  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'customers', label: 'Clients', icon: Users },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -40,6 +44,12 @@ export default function App() {
   const [tab, setTab] = useState<MainTab>('home');
   const [checkoutSessionId, setCheckoutSessionId] = useState<string | null>(null);
   const [dismissedAlarmIds, setDismissedAlarmIds] = useState<Record<string, number>>({});
+  const [previewBubbleOpen, setPreviewBubbleOpen] = useState(false);
+  const [verifyTarget, setVerifyTarget] = useState<{
+    sessionId: string;
+    walletId: string | null;
+    expectedAmountEtb: number;
+  } | null>(null);
 
   const quickDeposits = useMemo(
     () => parseCsvAmounts(store.db.settings.quickDepositAmountsCsv, [20, 30, 50, 100]),
@@ -164,11 +174,38 @@ export default function App() {
           />
         )}
 
+        {tab === 'verify' && (
+          <VerifyPaymentsView
+            sessions={store.db.sessions}
+            currency={store.db.settings.currency}
+            confirmedTransactions={store.confirmedTransactions}
+            localSmsTransactions={store.localSmsTransactions}
+            claimedPaymentMap={store.claimedPaymentMap}
+            loadingConfirmed={store.loadingConfirmed}
+            smsSettings={store.smsSettings}
+            reviewQueue={store.reviewQueue}
+            onUpdateSmsSettings={store.updateSmsSettings}
+            onRefreshConfirmed={store.refreshConfirmedTransactions}
+            onSaveLocalSms={store.saveLocalSmsTransaction}
+            onVerifyWithSms={store.verifySessionWithSms}
+            onEnqueueReview={store.enqueueReviewItem}
+            onResolveReview={store.resolveReviewItem}
+            onNotify={store.showToast}
+          />
+        )}
+
         {tab === 'reports' && (
           <ReportsView
             sessions={store.db.sessions}
             payments={store.db.payments}
             currency={store.db.settings.currency}
+            confirmedTransactions={store.confirmedTransactions}
+            localSmsTransactions={store.localSmsTransactions}
+            usedSmsRefMap={store.usedSmsRefMap}
+            loadingConfirmed={store.loadingConfirmed}
+            onRefreshConfirmed={store.refreshConfirmedTransactions}
+            onSaveLocalSms={store.saveLocalSmsTransaction}
+            onVerifyWithSms={store.verifySessionWithSms}
           />
         )}
 
@@ -179,6 +216,14 @@ export default function App() {
             wallets={store.db.wallets}
             currency={store.db.settings.currency}
             onApplyCorrection={store.applyPostFinishCorrection}
+            onOpenVerifySms={(session) =>
+              setVerifyTarget({
+                sessionId: session.id,
+                walletId: session.primaryWalletId,
+                expectedAmountEtb:
+                  session.paidAmountEtb > 0 ? session.paidAmountEtb : session.finalTotalEtb,
+              })
+            }
           />
         )}
 
@@ -206,12 +251,25 @@ export default function App() {
             onRestoreBackup={store.restoreFromBackup}
             onResetAllData={store.resetAllData}
             onNotify={store.showToast}
+            onPreviewBubble={() => {
+              store.updateBubble({ isExpanded: false });
+              setPreviewBubbleOpen(true);
+              store.showToast(
+                'Outside-app bubble preview open. Tap it for Quick Add or drag to the bottom X to close.',
+                'info'
+              );
+            }}
+            staffUser={store.staffUser}
+            onSignInStaff={store.handleSignInStaff}
+            onSignOutStaff={store.handleSignOutStaff}
+            onSyncSessionsNow={store.syncAllSessionsNow}
+            onCheckConnection={store.checkFirestoreConnection}
           />
         )}
       </main>
 
       {/* Mobile Bottom Navigation */}
-      <nav className="lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white border-t border-[#DCE8DF] grid grid-cols-5 px-1 py-1.5 no-print">
+      <nav className="lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white border-t border-[#DCE8DF] grid grid-cols-6 px-1 py-1.5 no-print">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const active = tab === id;
           return (
@@ -230,8 +288,8 @@ export default function App() {
         })}
       </nav>
 
-      {/* Floating Quick-Control Bubble */}
-      {store.db.settings.floatingBubbleEnabled && (
+      {/* Floating Quick-Control Bubble — only shown when testing outside-app preview from Settings */}
+      {previewBubbleOpen && (
         <FloatingBubble
           bubble={store.db.bubble}
           stations={store.enabledStations}
@@ -243,8 +301,8 @@ export default function App() {
           onUpdateBubble={store.updateBubble}
           onDismissBubble={() => {
             store.updateBubble({ isExpanded: false });
-            store.updateSettings({ floatingBubbleEnabled: false });
-            store.showToast('Floating bubble hidden. Re-enable it in Settings.', 'info');
+            setPreviewBubbleOpen(false);
+            store.showToast('Floating bubble closed.', 'info');
           }}
           onStartSession={store.startSession}
           onAdjustMatches={(id, delta) => store.adjustMatches(id, delta)}
@@ -263,10 +321,49 @@ export default function App() {
           customers={store.db.customers}
           nowMs={store.nowMs}
           currency={store.db.settings.currency}
-          onConfirm={store.checkoutSession}
+          onConfirm={(params) => {
+            const ok = store.checkoutSession(params);
+            if (ok && params.status !== 'UNPAID') {
+              const wallet = store.db.wallets.find((w) => w.id === params.walletId);
+              if (wallet?.isDigital && params.paymentAmountEtb > 0) {
+                setVerifyTarget({
+                  sessionId: params.sessionId,
+                  walletId: wallet.id,
+                  expectedAmountEtb: params.paymentAmountEtb,
+                });
+              }
+            }
+            return ok;
+          }}
           onClose={() => setCheckoutSessionId(null)}
         />
       )}
+
+      {/* Post-Payment SMS Verification Modal */}
+      {verifyTarget && (() => {
+        const targetSession = store.db.sessions.find((s) => s.id === verifyTarget.sessionId);
+        if (!targetSession) return null;
+        const targetWallet =
+          store.db.wallets.find((w) => w.id === verifyTarget.walletId) ?? null;
+        return (
+          <SmsVerifyModal
+            session={targetSession}
+            wallet={targetWallet}
+            expectedAmountEtb={verifyTarget.expectedAmountEtb}
+            currency={store.db.settings.currency}
+            confirmedTransactions={store.confirmedTransactions}
+            localSmsTransactions={store.localSmsTransactions}
+            loadingConfirmed={store.loadingConfirmed}
+            usedRefToSessionCode={store.usedSmsRefMap}
+            companyCbeLast4={store.smsSettings.companyCbeLast4}
+            onRefreshConfirmed={store.refreshConfirmedTransactions}
+            onSaveLocalSms={store.saveLocalSmsTransaction}
+            onVerifyWithSms={store.verifySessionWithSms}
+            onFlagPendingErp={store.flagSessionPendingErp}
+            onClose={() => setVerifyTarget(null)}
+          />
+        );
+      })()}
 
       {/* Full-Screen Alarm Overlay */}
       {fullScreenAlarmSession && !checkoutSession && (

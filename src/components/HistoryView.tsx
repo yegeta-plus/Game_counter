@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { History, Pencil, Search, X } from 'lucide-react';
+import { CheckCircle2, History, MessageSquareText, Pencil, Search, X } from 'lucide-react';
 import { AuditLogEntity, STATUS_LABELS, SessionEntity, WalletEntity } from '../types';
 import { formatDuration, formatEtb } from '../lib/billing';
 
@@ -18,6 +18,7 @@ interface HistoryViewProps {
     newStatus: 'PAID' | 'PARTIALLY_PAID' | 'UNPAID';
     reason: string;
   }) => void;
+  onOpenVerifySms?: (session: SessionEntity) => void;
 }
 
 type StatusFilter = 'ALL' | 'PAID' | 'PARTIALLY_PAID' | 'UNPAID';
@@ -28,6 +29,7 @@ export function HistoryView({
   wallets,
   currency,
   onApplyCorrection,
+  onOpenVerifySms,
 }: HistoryViewProps) {
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
@@ -152,7 +154,9 @@ export function HistoryView({
         <div className="space-y-2.5">
           {filtered.map((s) => {
             const count = auditCounts.get(s.id) ?? 0;
-            const walletName = wallets.find((w) => w.id === s.primaryWalletId)?.name;
+            const wallet = wallets.find((w) => w.id === s.primaryWalletId);
+            const walletName = wallet?.name;
+            const isDigital = Boolean(wallet?.isDigital);
             return (
               <article
                 key={s.id}
@@ -174,6 +178,17 @@ export function HistoryView({
                     >
                       {STATUS_LABELS[s.status]}
                     </span>
+                    {s.smsVerified && (
+                      <span className="text-[11px] font-semibold text-[#2E9E5B] inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        SMS Verified ({s.smsVerificationRef})
+                      </span>
+                    )}
+                    {isDigital && !s.smsVerified && (
+                      <span className="text-[11px] font-semibold text-[#D9822B]">
+                        SMS Unverified
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-[#5D6F66] font-mono tabular-nums">
                     {s.sessionCode} · {s.dateKey} · {s.matchCount}g · {formatDuration(s.accumulatedActiveSeconds)}
@@ -190,7 +205,21 @@ export function HistoryView({
                       <p className="text-xs text-[#D9433B]">Owed {formatEtb(s.outstandingBalanceEtb, currency)}</p>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onOpenVerifySms && isDigital && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenVerifySms(s)}
+                        className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                          s.smsVerified
+                            ? 'border-[#DCE8DF] text-[#2E9E5B] hover:bg-[#E6F6EC]'
+                            : 'border-[#2E9E5B]/40 bg-[#E6F6EC] text-[#22302A] hover:border-[#2E9E5B]'
+                        }`}
+                      >
+                        <MessageSquareText className="w-3.5 h-3.5" />
+                        {s.smsVerified ? 'SMS Proof' : 'Verify SMS'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openCorrection(s)}

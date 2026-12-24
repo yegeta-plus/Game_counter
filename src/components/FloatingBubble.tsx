@@ -100,7 +100,10 @@ export function FloatingBubble({
     const rect = el.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
-    return Math.hypot(clientX - cx, clientY - cy) <= 58;
+    const nearCircle = Math.hypot(clientX - cx, clientY - cy) <= 72;
+    const nearBottomCenter =
+      clientY >= window.innerHeight - 140 && Math.abs(clientX - window.innerWidth / 2) <= 110;
+    return nearCircle || nearBottomCenter;
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -158,6 +161,9 @@ export function FloatingBubble({
     if (start && !start.moved) {
       setOverDismiss(false);
       setDragPos(null);
+      if (!bubble.isExpanded) {
+        setQaOpen(true);
+      }
       onUpdateBubble({ isExpanded: !bubble.isExpanded });
       return;
     }
@@ -192,17 +198,24 @@ export function FloatingBubble({
 
   return (
     <div className="no-print">
-      {/* Bottom-center red X drag-to-dismiss target */}
+      {/* Bottom-center red X drag-to-close target */}
       {dragging && (
-        <div className="fixed inset-x-0 bottom-8 z-[60] flex justify-center pointer-events-none">
+        <div className="fixed inset-x-0 bottom-8 z-[60] flex flex-col items-center gap-2 pointer-events-none">
           <div
             ref={dismissTargetRef}
-            className={`w-14 h-14 rounded-full bg-[#D9433B] text-white flex items-center justify-center transition-transform duration-150 ${
-              overDismiss ? 'scale-125' : 'scale-100'
+            className={`w-16 h-16 rounded-full bg-[#D9433B] text-white border-2 border-white flex items-center justify-center transition-transform duration-150 ${
+              overDismiss ? 'scale-120' : 'scale-100'
             }`}
           >
-            <X className="w-6 h-6" />
+            <X className="w-7 h-7" />
           </div>
+          <span
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold text-white ${
+              overDismiss ? 'bg-[#D9433B]' : 'bg-[#22302A]/85'
+            }`}
+          >
+            {overDismiss ? 'Release to close' : 'Drag here to close'}
+          </span>
         </div>
       )}
 
