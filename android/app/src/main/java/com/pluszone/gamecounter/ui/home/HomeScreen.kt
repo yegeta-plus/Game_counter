@@ -300,7 +300,7 @@ fun HomeScreen(
                     }
                 }
 
-                // Quick Add above station cards
+                // Collapsible Quick Add with all stations pinned at top
                 item {
                     QuickAddCard(
                         stations = stations,
@@ -308,22 +308,35 @@ fun HomeScreen(
                         activeSessions = activeSessions.map { it.session },
                         currency = settings.currency,
                         intervalMinutes = settings.timedIntervalMinutes,
+                        nowMs = nowMs,
                         onQuickStart = { stationId, activityId, initialMatches, prepaid, mode ->
                             scope.launch {
                                 val existing = activeSessions.find { it.session.stationId == stationId }
                                 val res = if (existing != null) {
-                                    when {
-                                        prepaid > 0.0 -> {
+                                    if (!activityId.isNullOrBlank() && existing.session.activityId != activityId) {
+                                        val switched = repository.changeSessionActivity(existing.session.id, activityId)
+                                        if (switched.isSuccess && prepaid > 0.0) {
                                             repository.addPrepaidDeposit(
                                                 sessionId = existing.session.id,
                                                 addedDepositEtb = prepaid
                                             )
+                                        } else {
+                                            switched
                                         }
-                                        initialMatches > 0 -> {
-                                            repository.adjustMatches(existing.session.id, initialMatches)
-                                        }
-                                        else -> {
-                                            repository.toggleStartPause(existing.session.id)
+                                    } else {
+                                        when {
+                                            prepaid > 0.0 -> {
+                                                repository.addPrepaidDeposit(
+                                                    sessionId = existing.session.id,
+                                                    addedDepositEtb = prepaid
+                                                )
+                                            }
+                                            initialMatches > 0 -> {
+                                                repository.adjustMatches(existing.session.id, initialMatches)
+                                            }
+                                            else -> {
+                                                repository.toggleStartPause(existing.session.id)
+                                            }
                                         }
                                     }
                                 } else {
@@ -576,6 +589,7 @@ private fun QuickAddCard(
     activeSessions: List<SessionEntity>,
     currency: String,
     intervalMinutes: Int,
+    nowMs: Long,
     onQuickStart: (
         stationId: String,
         activityId: String?,
@@ -585,6 +599,7 @@ private fun QuickAddCard(
     ) -> Unit
 ) {
     if (stations.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
     var selectedStationId by remember(stations) { mutableStateOf(stations.first().id) }
     val stationActivities = activities.filter { it.stationId == selectedStationId && it.isEnabled }
     var selectedActivityId by remember(selectedStationId, stationActivities) {
@@ -595,13 +610,17 @@ private fun QuickAddCard(
     val selectedActivity = stationActivities.find { it.id == selectedActivityId } ?: stationActivities.firstOrNull()
     val existingSession = activeSessions.find { it.stationId == selectedStationId }
     val hasActive = existingSession != null
-    val supportsTimer = if (existingSession != null) {
+    val supportsTimer = if (existingSession != null && existingSession.activityId == selectedActivity?.id) {
         existingSession.allowedBillingMode != BillingMode.GAME && existingSession.snapshotTimedPriceEtb > 0.0
     } else {
         selectedActivity?.billingMode != BillingMode.GAME && (selectedActivity?.timedPricePerIntervalEtb ?: 0.0) > 0.0
     }
     val safeInterval = (existingSession?.snapshotIntervalMinutes ?: intervalMinutes).coerceAtLeast(1)
-    val timedRate = existingSession?.snapshotTimedPriceEtb ?: (selectedActivity?.timedPricePerIntervalEtb ?: 0.0)
+    val timedRate = if (existingSession != null && existingSession.activityId == selectedActivity?.id) {
+        existingSession.snapshotTimedPriceEtb
+    } else {
+        selectedActivity?.timedPricePerIntervalEtb ?: 0.0
+    }
     val parsedPrepaid = prepaidText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
     val previewMinutes = if (supportsTimer && parsedPrepaid > 0.0 && timedRate > 0.0) {
         BillingEngine.calculatePrepaidMinutesPreview(parsedPrepaid, timedRate, safeInterval)
@@ -625,104 +644,170 @@ private fun QuickAddCard(
         border = BorderStroke(1.dp, PlusZoneColors.BorderMint)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Quick Add",
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 15.sp,
-                color = PlusZoneColors.DeepInk
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Quick Add",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        color = PlusZoneColors.DeepInk
+                    )
+                    Text(
+                        text = existingSession?.let {
+                            "${it.stationNameSnapshot} • ${formatLastAddedLabel(it.lastAddedAtMs ?: it.startedAtMs, nowMs)}"
+                        } ?: "Tap a station to start or expand",
+                        fontSize = 12.sp,
+                        color = PlusZoneColors.MutedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse Quick Add" else "Expand Quick Add",
+                    tint = PlusZoneColors.MutedInk
+                )
+            }
+
+            // All stations always visible at the top
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 stations.forEach { st ->
-                    val busy = activeSessions.any { it.stationId == st.id }
+                    val session = activeSessions.find { it.stationId == st.id }
+                    val isAlarm = session?.status == SessionStatus.ALARM_DUE
+                    val isLive = session != null
+                    val label = when {
+                        isAlarm -> "${st.name} • Alarm"
+                        isLive -> "${st.name} • Live"
+                        else -> st.name
+                    }
                     FilterChip(
-                        selected = st.id == selectedStationId,
-                        onClick = { selectedStationId = st.id },
-                        modifier = Modifier.heightIn(min = 44.dp),
-                        label = { Text(if (busy) "${st.name} • Live" else st.name) }
+                        selected = expanded && st.id == selectedStationId,
+                        onClick = {
+                            if (selectedStationId == st.id && expanded) {
+                                expanded = false
+                            } else {
+                                selectedStationId = st.id
+                                expanded = true
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 42.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = when {
+                                isAlarm -> PlusZoneColors.CrimsonSoft
+                                isLive -> PlusZoneColors.EmeraldSoft
+                                else -> PlusZoneColors.MintWhite
+                            },
+                            labelColor = if (isAlarm) PlusZoneColors.Crimson else PlusZoneColors.DeepInk,
+                            selectedContainerColor = if (isAlarm) PlusZoneColors.Crimson else PlusZoneColors.Emerald,
+                            selectedLabelColor = Color.White
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = expanded && st.id == selectedStationId,
+                            borderColor = if (isAlarm) PlusZoneColors.Crimson else PlusZoneColors.BorderMint
+                        ),
+                        label = { Text(label, fontWeight = FontWeight.SemiBold) }
                     )
                 }
             }
 
-            if (stationActivities.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    stationActivities.forEach { act ->
-                        val chipLabel = when (act.billingMode) {
-                            BillingMode.TIME -> "${act.name} • Timer"
-                            BillingMode.BOTH -> "${act.name} • Both"
-                            BillingMode.GAME -> act.name
-                        }
-                        FilterChip(
-                            selected = act.id == selectedActivity?.id,
-                            onClick = { selectedActivityId = act.id },
-                            modifier = Modifier.heightIn(min = 44.dp),
-                            label = { Text(chipLabel) }
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = prepaidText,
-                onValueChange = { prepaidText = it },
-                label = { Text("Deposit ($currency, optional)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        if (selectedActivity?.billingMode == BillingMode.TIME) {
-                            submitQuickStart(0, ActiveBillingMode.TIME)
-                        } else {
-                            submitQuickStart(1, ActiveBillingMode.GAME)
-                        }
-                    }
-                ),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (previewMinutes > 0.0) {
-                Text(
-                    text = "${BillingEngine.formatEtb(parsedPrepaid, currency)} = ${formatMinutesLabel(previewMinutes)} min",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PlusZoneColors.Blue
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (selectedActivity?.billingMode != BillingMode.TIME) {
-                    Button(
-                        onClick = { submitQuickStart(1, ActiveBillingMode.GAME) },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Emerald),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (hasActive) "+1 Game" else "Start + 1 Game")
-                    }
-                }
-                if (supportsTimer) {
-                    Button(
-                        onClick = { submitQuickStart(0, ActiveBillingMode.TIME) },
-                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Blue),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            when {
-                                hasActive && parsedPrepaid > 0.0 -> "+ Deposit"
-                                hasActive -> "Start / Pause"
-                                else -> "Start Timed"
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (stationActivities.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            stationActivities.forEach { act ->
+                                val chipLabel = when (act.billingMode) {
+                                    BillingMode.TIME -> "${act.name} • Timer"
+                                    BillingMode.BOTH -> "${act.name} • Both"
+                                    BillingMode.GAME -> act.name
+                                }
+                                FilterChip(
+                                    selected = act.id == selectedActivity?.id,
+                                    onClick = { selectedActivityId = act.id },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    label = { Text(chipLabel) }
+                                )
                             }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = prepaidText,
+                        onValueChange = { prepaidText = it },
+                        label = { Text("Deposit ($currency, optional)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (selectedActivity?.billingMode == BillingMode.TIME) {
+                                    submitQuickStart(0, ActiveBillingMode.TIME)
+                                } else {
+                                    submitQuickStart(1, ActiveBillingMode.GAME)
+                                }
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (previewMinutes > 0.0) {
+                        Text(
+                            text = "${BillingEngine.formatEtb(parsedPrepaid, currency)} = ${formatMinutesLabel(previewMinutes)} min",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = PlusZoneColors.Blue
                         )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (selectedActivity?.billingMode != BillingMode.TIME) {
+                            Button(
+                                onClick = { submitQuickStart(1, ActiveBillingMode.GAME) },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Emerald),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    when {
+                                        hasActive && existingSession?.activityId != selectedActivity?.id -> "Switch Game"
+                                        hasActive -> "+1 Game"
+                                        else -> "Start + 1 Game"
+                                    }
+                                )
+                            }
+                        }
+                        if (supportsTimer) {
+                            Button(
+                                onClick = { submitQuickStart(0, ActiveBillingMode.TIME) },
+                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = PlusZoneColors.Blue),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.Timer, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    when {
+                                        hasActive && existingSession?.activityId != selectedActivity?.id -> "Switch to Timer"
+                                        hasActive && parsedPrepaid > 0.0 -> "+ Deposit"
+                                        hasActive -> "Start / Pause"
+                                        else -> "Start Timed"
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }

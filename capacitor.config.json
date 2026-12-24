@@ -1,0 +1,8 @@
+{
+  "appId": "com.pluszone.gamecounter.web",
+  "appName": "PlusZone Game Counter",
+  "webDir": "dist",
+  "android": {
+    "path": "android-capacitor"
+  }
+}

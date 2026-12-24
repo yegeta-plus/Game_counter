@@ -639,9 +639,13 @@ private fun OverlayQuickControlPanel(
                     onQuickAction = { stationId, activityId, initialMatches, mode ->
                         val existing = activeSessions.find { it.stationId == stationId }
                         if (existing != null) {
-                            when {
-                                initialMatches > 0 -> onAdjustMatches(existing.id, initialMatches)
-                                else -> onTogglePause(existing.id)
+                            if (!activityId.isNullOrBlank() && existing.activityId != activityId) {
+                                onChangeActivity(existing.id, activityId)
+                            } else {
+                                when {
+                                    initialMatches > 0 -> onAdjustMatches(existing.id, initialMatches)
+                                    else -> onTogglePause(existing.id)
+                                }
                             }
                         } else {
                             onStartStation(stationId, activityId, initialMatches, mode)
@@ -700,12 +704,12 @@ private fun OverlayQuickAddCard(
     val selectedActivity = stationActivities.find { it.id == selectedActivityId } ?: stationActivities.firstOrNull()
     val existingSession = activeSessions.find { it.stationId == selectedStationId }
     val hasActive = existingSession != null
-    val isTimeOnly = if (existingSession != null) {
+    val isTimeOnly = if (existingSession != null && existingSession.activityId == selectedActivity?.id) {
         existingSession.allowedBillingMode == BillingMode.TIME
     } else {
         selectedActivity?.billingMode == BillingMode.TIME
     }
-    val supportsTimer = if (existingSession != null) {
+    val supportsTimer = if (existingSession != null && existingSession.activityId == selectedActivity?.id) {
         existingSession.allowedBillingMode != BillingMode.GAME && existingSession.snapshotTimedPriceEtb > 0.0
     } else {
         selectedActivity?.billingMode != BillingMode.GAME && (selectedActivity?.timedPricePerIntervalEtb ?: 0.0) > 0.0

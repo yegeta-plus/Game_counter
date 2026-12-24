@@ -1,82 +1,346 @@
-import { CheckCircle2, FileCode2, FolderGit2, ShieldAlert, Smartphone, Terminal } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Clock,
+  Gamepad2,
+  Settings,
+  Users,
+  X,
+} from 'lucide-react';
+import { MainTab } from './types';
+import { useGameCounterStore } from './hooks/useGameCounterStore';
+import { PlusZoneLogo } from './components/PlusZoneLogo';
+import { HomeView } from './components/HomeView';
+import { CheckoutModal } from './components/CheckoutModal';
+import { CustomersView } from './components/CustomersView';
+import { ReportsView } from './components/ReportsView';
+import { HistoryView } from './components/HistoryView';
+import { SettingsView } from './components/SettingsView';
+import { FloatingBubble } from './components/FloatingBubble';
+import { FullScreenAlarmModal } from './components/FullScreenAlarmModal';
 
-const MODULES = [
-  { path: 'android/app/src/main/java/.../core/billing/', desc: 'BillingEngine, 4 rounding policies, prepaid & refund math' },
-  { path: 'android/app/src/main/java/.../core/session/', desc: 'SessionStateMachine & SYYYYMMDD-NNN code generator' },
-  { path: 'android/app/src/main/java/.../data/database/', desc: 'Room DB v2, MIGRATION_1_2, 11 entities, DAOs & 7-station defaults' },
-  { path: 'android/app/src/main/java/.../services/overlay/', desc: 'WindowManager TYPE_APPLICATION_OVERLAY draggable bubble & quick panel' },
-  { path: 'android/app/src/main/java/.../services/alarm/', desc: 'AlarmManager, WakeLock ForegroundService, audio/vibration, BootReceiver' },
-  { path: 'android/app/src/main/java/.../ui/', desc: 'Jetpack Compose M3 screens: Home, Checkout, Reports, History, Customers, Settings' },
-  { path: 'android/app/src/main/java/.../backup/', desc: 'Full JSON export/import with SHA-256 checksum & restore preview' },
-  { path: 'android/app/src/main/java/.../integrations/erp/', desc: 'Disconnected-by-default Plus Game Zone ERP offline queue & sync' },
-  { path: '.github/workflows/android-build.yml', desc: 'GitHub Actions JDK 17 + Gradle 8.9 automated test & APK build' },
+function parseCsvAmounts(csv: string, fallback: number[]): number[] {
+  const nums = csv
+    .split(',')
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return nums.length > 0 ? nums : fallback;
+}
+
+const NAV_ITEMS: { id: MainTab; label: string; icon: typeof Gamepad2 }[] = [
+  { id: 'home', label: 'Home', icon: Gamepad2 },
+  { id: 'reports', label: 'Reports', icon: BarChart3 },
+  { id: 'history', label: 'History', icon: Clock },
+  { id: 'customers', label: 'Customers', icon: Users },
+  { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
 export default function App() {
-  return (
-    <div className="min-h-screen bg-[#F6FBF7] text-[#22302A] p-4 sm:p-8">
-      <div className="max-w-4xl mx-auto space-y-6">
-        <header className="bg-white border border-[#DCE8DF] rounded-2xl p-6 shadow-sm">
-          <div className="flex items-center gap-3 mb-2">
-            <div className="w-11 h-11 rounded-xl bg-[#2E9E5B] text-white flex items-center justify-center">
-              <Smartphone className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-2xl font-extrabold tracking-tight">PlusZone Game Counter</h1>
-              <p className="text-sm text-[#5D6F66]">Native Android Kotlin &amp; Jetpack Compose Project Repository</p>
-            </div>
-          </div>
-          <p className="text-sm text-[#22302A]/85 mt-3 leading-relaxed">
-            The complete Native Android source code lives inside <code className="px-1.5 py-0.5 rounded bg-[#E6F6EC] text-[#22302A] font-semibold">/android</code> with automated APK compilation configured in <code className="px-1.5 py-0.5 rounded bg-[#E6F6EC] text-[#22302A] font-semibold">.github/workflows/android-build.yml</code>.
-          </p>
-        </header>
+  const store = useGameCounterStore();
+  const [tab, setTab] = useState<MainTab>('home');
+  const [checkoutSessionId, setCheckoutSessionId] = useState<string | null>(null);
+  const [dismissedAlarmIds, setDismissedAlarmIds] = useState<Record<string, number>>({});
 
-        <section className="bg-[#FEF4E8] border border-[#D9822B]/40 rounded-2xl p-5 flex items-start gap-3">
-          <ShieldAlert className="w-5 h-5 text-[#D9822B] shrink-0 mt-0.5" />
-          <div className="text-sm space-y-1">
-            <p className="font-bold">Cloud APK Compilation Required (GitHub Actions)</p>
-            <p className="text-[#22302A]/85">
-              This web preview container does not include a JDK or Android SDK. Push this repository to GitHub to automatically run <code className="font-semibold">gradle testDebugUnitTest</code> and compile <code className="font-semibold">app-debug.apk</code> (plus signed release APK when signing secrets are set).
+  const quickDeposits = useMemo(
+    () => parseCsvAmounts(store.db.settings.quickDepositAmountsCsv, [20, 30, 50, 100]),
+    [store.db.settings.quickDepositAmountsCsv]
+  );
+  const quickExtras = useMemo(
+    () => parseCsvAmounts(store.db.settings.quickExtraAmountsCsv, [5, 10, 15, 20, 30]),
+    [store.db.settings.quickExtraAmountsCsv]
+  );
+
+  const checkoutSession = checkoutSessionId
+    ? store.db.sessions.find((s) => s.id === checkoutSessionId) ?? null
+    : null;
+
+  const fullScreenAlarmSession = useMemo(() => {
+    return (
+      store.alarmSessions.find(
+        (s) => dismissedAlarmIds[s.id] !== s.alarmTriggeredForLimitSeconds
+      ) ?? null
+    );
+  }, [store.alarmSessions, dismissedAlarmIds]);
+
+  const handleOpenCheckout = (sessionId: string) => {
+    setCheckoutSessionId(sessionId);
+  };
+
+  const handleDismissAlarmOverlay = (sessionId: string, limitSecs: number) => {
+    setDismissedAlarmIds((prev) => ({ ...prev, [sessionId]: limitSecs }));
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F6FBF7] text-[#22302A] flex flex-col lg:flex-row">
+      {/* Desktop Left Sidebar */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:shrink-0 bg-white border-r border-[#DCE8DF] sticky top-0 h-screen no-print">
+        <div className="px-5 py-5 flex items-center gap-3 border-b border-[#DCE8DF]">
+          <PlusZoneLogo className="w-9 h-9 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-sm font-extrabold text-[#22302A] leading-tight truncate">
+              {store.db.settings.businessName || 'PlusZone'}
+            </p>
+            <p className="text-[11px] text-[#5D6F66] truncate">Game Counter · Offline POS</p>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`w-full min-h-[42px] px-3.5 rounded-xl text-sm font-semibold flex items-center gap-3 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#E6F6EC] text-[#2E9E5B]'
+                    : 'text-[#5D6F66] hover:bg-[#F6FBF7] hover:text-[#22302A]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{label}</span>
+                {id === 'home' && store.activeSessions.length > 0 && (
+                  <span className="ml-auto font-mono text-xs tabular-nums text-[#2E9E5B]">
+                    {store.activeSessions.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-4 border-t border-[#DCE8DF] text-xs text-[#5D6F66]">
+          <p className="font-mono tabular-nums">
+            {store.enabledStations.length} stations · {store.enabledWallets.length} wallets
+          </p>
+        </div>
+      </aside>
+
+      {/* Mobile Top Header */}
+      <header className="lg:hidden sticky top-0 z-20 bg-white border-b border-[#DCE8DF] px-4 py-3 flex items-center justify-between gap-2 no-print">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <PlusZoneLogo className="w-8 h-8 shrink-0" />
+          <div className="min-w-0">
+            <p className="text-sm font-extrabold text-[#22302A] leading-tight truncate">
+              {store.db.settings.businessName || 'PlusZone'}
+            </p>
+            <p className="text-[11px] text-[#5D6F66] font-mono tabular-nums">
+              {store.activeSessions.length} active · {store.enabledStations.length} stations
             </p>
           </div>
-        </section>
+        </div>
+      </header>
 
-        <section className="bg-white border border-[#DCE8DF] rounded-2xl p-6 space-y-4">
-          <div className="flex items-center gap-2 font-bold text-lg">
-            <FolderGit2 className="w-5 h-5 text-[#2E9E5B]" />
-            <h2>Build APK From Your Phone (No Android Studio Needed)</h2>
-          </div>
-          <ol className="list-decimal list-inside space-y-2 text-sm text-[#22302A]/90">
-            <li>Sync or push this workspace to a GitHub repository on <strong>main</strong> or <strong>master</strong>.</li>
-            <li>Open GitHub in your phone browser and tap the <strong>Actions</strong> tab.</li>
-            <li>Select <strong>Build PlusZone Game Counter Android APK</strong> (or trigger manually via <strong>Run workflow</strong>).</li>
-            <li>Download <strong>pluszone-game-counter-debug-apk</strong> from the workflow Artifacts and install on Android.</li>
-          </ol>
-        </section>
+      {/* Main Content */}
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-10">
+        {tab === 'home' && (
+          <HomeView
+            stations={store.enabledStations}
+            activities={store.db.activities}
+            sessions={store.db.sessions}
+            extras={store.db.extras}
+            alarmSessions={store.alarmSessions}
+            nowMs={store.nowMs}
+            todayCollectedEtb={store.todayCollectedEtb}
+            currency={store.db.settings.currency}
+            intervalMinutes={store.db.settings.timedIntervalMinutes}
+            quickDeposits={quickDeposits}
+            quickExtras={quickExtras}
+            onStartSession={store.startSession}
+            onAdjustMatches={(id, delta) => store.adjustMatches(id, delta)}
+            onToggleStartPause={store.toggleStartPause}
+            onAdjustMinutes={store.adjustMinutes}
+            onSwitchBillingMode={store.switchBillingMode}
+            onChangeActivity={store.changeSessionActivity}
+            onMoveStation={store.moveSessionToStation}
+            onAddDeposit={store.addPrepaidDeposit}
+            onSetAlertAt={store.setAlertAtMinutes}
+            onStopAlarm={store.stopAlarmKeepSession}
+            onAddExtra={store.addExtra}
+            onRemoveExtra={store.removeExtra}
+            onUpdatePlayerMode={store.updateVersusAndPlayerMode}
+            onOpenCheckout={handleOpenCheckout}
+          />
+        )}
 
-        <section className="bg-white border border-[#DCE8DF] rounded-2xl p-6 space-y-3">
-          <div className="flex items-center gap-2 font-bold text-lg">
-            <FileCode2 className="w-5 h-5 text-[#2F7FD8]" />
-            <h2>Native Android Modules Included</h2>
-          </div>
-          <div className="grid gap-2.5 sm:grid-cols-2">
-            {MODULES.map((m) => (
-              <div key={m.path} className="p-3 rounded-xl bg-[#F6FBF7] border border-[#DCE8DF]">
-                <div className="flex items-center gap-1.5 text-xs font-mono font-bold text-[#2E9E5B] break-all">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>{m.path}</span>
-                </div>
-                <p className="text-xs text-[#5D6F66] mt-1">{m.desc}</p>
-              </div>
-            ))}
-          </div>
-        </section>
+        {tab === 'reports' && (
+          <ReportsView
+            sessions={store.db.sessions}
+            payments={store.db.payments}
+            currency={store.db.settings.currency}
+          />
+        )}
 
-        <footer className="flex items-center gap-2 text-xs text-[#5D6F66] px-1">
-          <Terminal className="w-4 h-4" />
-          <span>Docs: /android/docs/INSTALLATION_AND_GITHUB_BUILD.md • /android/docs/VERIFICATION_REPORT.md</span>
-        </footer>
-      </div>
+        {tab === 'history' && (
+          <HistoryView
+            finishedSessions={store.finishedSessions}
+            auditLogs={store.db.auditLogs}
+            wallets={store.db.wallets}
+            currency={store.db.settings.currency}
+            onApplyCorrection={store.applyPostFinishCorrection}
+          />
+        )}
+
+        {tab === 'customers' && (
+          <CustomersView
+            summaries={store.customerSummaries}
+            sessions={store.db.sessions}
+            payments={store.db.payments}
+            wallets={store.enabledWallets}
+            currency={store.db.settings.currency}
+            onUpdateCustomer={store.updateCustomer}
+            onSettleReceivable={store.settleReceivable}
+          />
+        )}
+
+        {tab === 'settings' && (
+          <SettingsView
+            db={store.db}
+            onUpdateSettings={store.updateSettings}
+            onAddStation={store.addStation}
+            onToggleStationEnabled={store.toggleStationEnabled}
+            onUpsertActivity={store.upsertActivity}
+            onDeleteActivity={store.deleteActivity}
+            onAddWallet={store.addWallet}
+            onRestoreBackup={store.restoreFromBackup}
+            onResetAllData={store.resetAllData}
+            onNotify={store.showToast}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white border-t border-[#DCE8DF] grid grid-cols-5 px-1 py-1.5 no-print">
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          const active = tab === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`min-h-[48px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                active ? 'text-[#2E9E5B]' : 'text-[#5D6F66]'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Floating Quick-Control Bubble */}
+      {store.db.settings.floatingBubbleEnabled && (
+        <FloatingBubble
+          bubble={store.db.bubble}
+          stations={store.enabledStations}
+          activities={store.db.activities}
+          sessions={store.db.sessions}
+          nowMs={store.nowMs}
+          currency={store.db.settings.currency}
+          intervalMinutes={store.db.settings.timedIntervalMinutes}
+          onUpdateBubble={store.updateBubble}
+          onDismissBubble={() => {
+            store.updateBubble({ isExpanded: false });
+            store.updateSettings({ floatingBubbleEnabled: false });
+            store.showToast('Floating bubble hidden. Re-enable it in Settings.', 'info');
+          }}
+          onStartSession={store.startSession}
+          onAdjustMatches={(id, delta) => store.adjustMatches(id, delta)}
+          onToggleStartPause={store.toggleStartPause}
+          onAdjustMinutes={store.adjustMinutes}
+          onOpenCheckout={handleOpenCheckout}
+        />
+      )}
+
+      {/* Checkout Modal */}
+      {checkoutSession && (
+        <CheckoutModal
+          session={checkoutSession}
+          extras={store.db.extras.filter((e) => e.sessionId === checkoutSession.id)}
+          wallets={store.enabledWallets}
+          customers={store.db.customers}
+          nowMs={store.nowMs}
+          currency={store.db.settings.currency}
+          onConfirm={store.checkoutSession}
+          onClose={() => setCheckoutSessionId(null)}
+        />
+      )}
+
+      {/* Full-Screen Alarm Overlay */}
+      {fullScreenAlarmSession && !checkoutSession && (
+        <FullScreenAlarmModal
+          session={fullScreenAlarmSession}
+          currency={store.db.settings.currency}
+          onStopAlarm={() => {
+            handleDismissAlarmOverlay(
+              fullScreenAlarmSession.id,
+              fullScreenAlarmSession.alarmTriggeredForLimitSeconds
+            );
+            store.stopAlarmKeepSession(fullScreenAlarmSession.id);
+          }}
+          onExtend={() => {
+            const supportsTimed =
+              fullScreenAlarmSession.allowedBillingMode !== 'GAME' &&
+              fullScreenAlarmSession.snapshotTimedPriceEtb > 0;
+            if (supportsTimed) {
+              store.addPrepaidDeposit(
+                fullScreenAlarmSession.id,
+                fullScreenAlarmSession.snapshotTimedPriceEtb,
+                null
+              );
+            } else {
+              const baseMin = Math.ceil(fullScreenAlarmSession.prepaidLimitSeconds / 60);
+              store.setAlertAtMinutes(fullScreenAlarmSession.id, baseMin + 5);
+            }
+          }}
+          onCheckout={() => {
+            handleDismissAlarmOverlay(
+              fullScreenAlarmSession.id,
+              fullScreenAlarmSession.alarmTriggeredForLimitSeconds
+            );
+            handleOpenCheckout(fullScreenAlarmSession.id);
+          }}
+        />
+      )}
+
+      {/* Undo Toast */}
+      {store.toast && (
+        <div className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-[65] max-w-[calc(100vw-2rem)] no-print">
+          <div
+            className={`px-4 py-2.5 rounded-xl border text-xs font-semibold flex items-center gap-3 text-white ${
+              store.toast.tone === 'error'
+                ? 'bg-[#D9433B] border-[#D9433B]'
+                : store.toast.tone === 'success'
+                  ? 'bg-[#2E9E5B] border-[#2E9E5B]'
+                  : 'bg-[#22302A] border-[#22302A]'
+            }`}
+          >
+            <span>{store.toast.message}</span>
+            {store.toast.onUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  store.toast?.onUndo?.();
+                  store.dismissToast();
+                }}
+                className="px-2 py-1 rounded-md bg-white/20 hover:bg-white/30 text-white font-bold cursor-pointer"
+              >
+                Undo
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={store.dismissToast}
+              aria-label="Dismiss notification"
+              className="text-white/75 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
